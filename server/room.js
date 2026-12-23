@@ -2,7 +2,7 @@
 import { Course, RUN_TIME, HOLD_MAX, FIELD, makeFlyer, makeSpark, fly, slow, drift, touchesSpark, letGo, pull, autopilot } from '../public/src/sim.js';
 
 export const SEATS = 8;
-const BOT_NAMES = ['Tuntuni', 'Doel', 'Shalik', 'Moyna', 'Tiya', 'Bulbuli', 'Machranga'];
+const BOT_NAMES = ['Kanu', 'Titun', 'Vombol', 'Lullu', 'Guddu', 'Bisu', 'Koli'];
 const COUNTDOWN = 4200, AWAY_AFTER = 4000, IDLE_CLOSE = 20 * 60e3, REACH = 34;
 const num = (v, lo, hi, or = 0) => (Number.isFinite(+v) ? Math.max(lo, Math.min(hi, +v)) : or);
 const r2 = (v) => Math.round(v * 100) / 100;

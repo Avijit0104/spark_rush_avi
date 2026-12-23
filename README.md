@@ -1,10 +1,12 @@
 # Spark Rush
 
+**Play it: https://spark-rush.avibose000.workers.dev**
+
 Hold to fly, flick to dodge, catch the spark. Solo, or in rooms of 2 to 8 friends and bots.
 
 - **Play on this PC:** double-click `play.bat`, then open http://localhost:5178
 - **Phones on the same Wi-Fi:** run `play.bat --lan` and open the address it prints.
-- **Hosting:** Cloudflare Workers, set up in `wrangler.jsonc`. No build step.
+- **Hosting:** Cloudflare Workers, set up in `wrangler.jsonc`. No build step. Every push to `main` updates the live game.
 - **Tests:** `node test/room.test.mjs` and `node test/worker.test.mjs`. For pretend friends in a running room: `node test/friends.mjs CODE 3`
 - **Force a quality level:** add `?q=high`, `?q=medium` or `?q=low` to the address.
 
