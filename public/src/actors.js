@@ -103,7 +103,7 @@ export function makeRibbon(len, width, col, inkCol) {
         // widen across the direction of travel as the camera sees it
         const z = -(h.d - camD), dx = h.x - cam.x, dy = h.y - cam.y, dz = z - cam.z, tx = q.x - h.x, ty = q.y - h.y, tz = h.d - q.d || 1;
         let nx = ty * dz - tz * dy, ny = tz * dx - tx * dz, nz = tx * dy - ty * dx; const l = Math.hypot(nx, ny, nz) || 1; nx *= w / l; ny *= w / l; nz *= w / l;
-        pos.set([h.x - nx, h.y - ny, z - nz, h.x + nx, h.y + ny, z + nz], i * 6);
+        const j = i * 6; pos[j] = h.x - nx; pos[j + 1] = h.y - ny; pos[j + 2] = z - nz; pos[j + 3] = h.x + nx; pos[j + 4] = h.y + ny; pos[j + 5] = z + nz;
       }
       g.attributes.position.needsUpdate = true;
     },

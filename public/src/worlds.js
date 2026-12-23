@@ -3,9 +3,11 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { U, LOOP, HEAD, NOISE, VERT, FRAG, mat } from './shaders.js';
 import { rng, obstacleX } from './sim.js';
 
+const thick = (den, q) => (q.far ? Math.max(den, 1.72 / q.far) : den); // fog has to close before scenery stops
 const C = (h) => new THREE.Color(h);
 const dummy = new THREE.Object3D();
 function instanced(geo, material, list) {
+  list = [...list].sort((a, b) => a.p[2] - b.p[2]);
   const m = new THREE.InstancedMesh(geo, material, Math.max(1, list.length));
   m.frustumCulled = false; m.count = list.length;
   list.forEach((o, i) => {
@@ -13,7 +15,22 @@ function instanced(geo, material, list) {
     m.setMatrixAt(i, dummy.matrix); m.setColorAt(i, o.c || C('#fff'));
   });
   if (list.length && list[0].k !== undefined) geo.setAttribute('aK', new THREE.InstancedBufferAttribute(new Float32Array(list.flatMap((o) => [o.k, o.v ?? 0])), 2));
-  return m;
+  m.userData.z = list.map((o) => o.p[2]); return m;
+}
+// Keep looping scenery listed nearest first, so hidden walls are skipped and anything lost in fog isn't drawn at all.
+function arranger(scene, q) {
+  if (!q.far) return () => {};
+  const sets = scene.children.filter((m) => m.userData.z?.length).map((m) => ({ m, z: m.userData.z, bufs: [m.instanceMatrix, m.instanceColor, m.geometry.attributes.aK].filter(Boolean).map((a) => { a.setUsage(THREE.DynamicDrawUsage); return { a, all: a.array.slice() }; }) }));
+  let at = -1; const wrap = (z) => ((z % LOOP) + LOOP) % LOOP;
+  return (d) => {
+    const step = Math.floor(d / 12); if (step === at) return; at = step; const from = step * 12 - 34;
+    for (const { m, z, bufs } of sets) {
+      const n = z.length, first = wrap(from); let s = z.findIndex((v) => v >= first); if (s < 0) s = 0;
+      for (const { a, all } of bufs) { const k = a.itemSize; a.array.set(all.subarray(s * k)); a.array.set(all.subarray(0, s * k), (n - s) * k); a.needsUpdate = true; }
+      const upTo = (far) => { let c = 0; while (c < n && wrap(z[(s + c) % n] - from) < far + 34 + 16) c++; return c; };
+      m.count = upTo(q.far); m.userData.near = upTo(q.reflFar || q.far);
+    }
+  };
 }
 const boxes = (...b) => mergeGeometries(b.map(([w, h, d, x, y, z]) => new THREE.BoxGeometry(w, h, d).translate(x, y, z)));
 
@@ -43,14 +60,18 @@ function sky(frag) {
   }));
   m.frustumCulled = false; m.renderOrder = 1; return m; // drawn after solid things so hidden sky costs nothing
 }
-function water(frag) {
+function water(frag, q) {
   const geo = new THREE.PlaneGeometry(500, 460, 1, 70).rotateX(-Math.PI / 2).translate(0, 0, -200);
   const m = new THREE.Mesh(geo, new THREE.ShaderMaterial({
     uniforms: { ...U, tRefl: { value: null }, uReflM: { value: new THREE.Matrix4() } },
     vertexShader: `${VERT}uniform mat4 uReflM;varying vec4 vR;varying vec3 vW;varying vec2 vT;
       void main(){vec3 p=position;vT=vec2(p.x,p.z-uDist);p=bend(p);vW=p;vR=uReflM*vec4(p,1.);gl_Position=projectionMatrix*viewMatrix*vec4(p,1.);}`,
-    fragmentShader: `${FRAG}uniform sampler2D tRefl;varying vec4 vR;varying vec3 vW;varying vec2 vT;
-      vec3 refl(vec2 o){vec2 u=vR.xy/vR.w+o;return texture2D(tRefl,clamp(u,.002,.998)).rgb;}
+    fragmentShader: `${FRAG}uniform sampler2D tRefl;${q.ssr ? "uniform mat4 uReflM;" : ""}varying vec4 vR;varying vec3 vW;varying vec2 vT;
+      ${q.ssr ? `// Cheap reflections: follow the mirrored view to the canyon wall and look it up in the last picture.
+      vec3 refl(vec2 o){vec3 R=normalize(vW-cameraPosition);R.y=-R.y;float x=vW.x-uBend*vW.z*vW.z*.00055;
+        float L=clamp((15.5-x*sign(R.x))/max(abs(R.x),.001),0.,110.);vec3 h=vW+R*L;h.x+=uBend*(h.z*h.z-vW.z*vW.z)*.00055;
+        vec4 s=uReflM*vec4(h,1.);vec2 u=s.xy/s.w+o;return mix(texture2D(tRefl,clamp(u,.004,.996)).rgb,uFogTop,smoothstep(.9,1.25,u.y)*.7);}`
+      : 'vec3 refl(vec2 o){vec2 u=vR.xy/vR.w+o;return texture2D(tRefl,clamp(u,.002,.998)).rgb;}'}
       ${frag}`,
   }));
   m.frustumCulled = false; return m;
@@ -62,7 +83,7 @@ const GLASSY = `
   vec3 V=normalize(cameraPosition-vW);float fres=pow(1.-sat(V.y),3.);
 `;
 // Obstacles are the same boxes in every world; each world only dresses them differently.
-function obstacleSet(scene, defs) {
+function obstacleSet(scene, defs, q) {
   const set = {};
   for (const [type, { geo, material }] of Object.entries(defs)) {
     const m = new THREE.InstancedMesh(geo, material, 40); m.frustumCulled = false; m.count = 0;
@@ -71,7 +92,7 @@ function obstacleSet(scene, defs) {
   }
   return (sim) => {
     for (const m of Object.values(set)) m.count = 0;
-    for (const row of sim.visibleRows(sim.p.d - 25, sim.p.d + 290)) for (const o of row.obstacles) {
+    for (const row of sim.visibleRows(sim.p.d - 25, sim.p.d + (q.far || 290))) for (const o of row.obstacles) {
       const m = set[o.type]; if (m.count >= 40) continue;
       dummy.position.set(obstacleX(o, sim.t), o.type === 'pillar' ? 0 : o.y, -(o.d - sim.p.d));
       dummy.rotation.set(0, 0, o.amp ? -Math.cos(sim.t * o.rate + o.ph) * 0.12 : 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
@@ -100,7 +121,7 @@ function particles(count, size, seed, vert, frag, extra = {}) {
 /* ================================ WORLD 1: rainy neon canal city ================================ */
 export function makeCity(q) {
   const scene = new THREE.Scene(), r = rng(41);
-  const env = { fog: C('#2a1c52'), fogTop: C('#141236'), den: 0.0078, sun: new THREE.Vector3(-0.4, 0.8, 0.3).normalize(), world: 0 };
+  const env = { fog: C('#2a1c52'), fogTop: C('#141236'), den: thick(0.0078, q), sun: new THREE.Vector3(-0.4, 0.8, 0.3).normalize(), world: 0 };
   const neon = ['#ff3f7f', '#ffb038', '#25e0d0', '#ff6a2b', '#8e6bff', '#46b4ff'].map(C);
   const walls = ['#b9823f', '#4a7f86', '#a2505c', '#6d6aa6', '#b59a6a', '#4d6f5a'].map(C);
   scene.add(sky(`
@@ -203,7 +224,7 @@ export function makeCity(q) {
         cable.push({ p: [(u + v) * 7.5, (y + y2) / 2, z + tilt * (u + v) / 2], s: [Math.hypot(dx, dy, dz), 0.05, 0.05], r: [0, -Math.atan2(dz, dx), Math.atan2(dy, dx)] }); }
     }
   }
-  scene.add(instanced(new THREE.SphereGeometry(1, 14, 10), mat({ frag: `void main(){float rib=.75+.25*cos(atan(vL.x,vL.z)*12.);float f=pow(sat(dot(normalize(vN),normalize(cameraPosition-vW))),.7);
+  scene.add(instanced(new THREE.SphereGeometry(1, q.ssr ? 8 : 14, q.ssr ? 6 : 10), mat({ frag: `void main(){float rib=.75+.25*cos(atan(vL.x,vL.z)*12.);float f=pow(sat(dot(normalize(vN),normalize(cameraPosition-vW))),.7);
     gl_FragColor=vec4(fogged(vCol*rib*(.5+2.1*f)*smoothstep(1.05,.75,abs(vL.y))+vCol*.1,vW),1.);}` }), lan));
   scene.add(instanced(new THREE.BoxGeometry(), mat({ frag: `void main(){gl_FragColor=vec4(fogged(vec3(.02,.015,.05),vW),1.);}` }), cable));
 
@@ -214,7 +235,7 @@ export function makeCity(q) {
     float ring=smoothstep(.05,.0,abs(length(ce)-ph*.42))*(1.-ph)*smoothstep(60.,10.,dist);
     vec3 c=vec3(.008,.012,.035)+R*mix(.42,.95,fres)+vec3(.35,.32,.55)*ring*.35;
     c+=sparkLight(vW)*(.05+.12*vn(p*3.+uTime));
-    gl_FragColor=vec4(fogged(c,vW),1.);}`);
+    gl_FragColor=vec4(fogged(c,vW),1.);}`, q);
   scene.add(w);
 
   scene.add(particles(Math.round(1500 * q.particles), 0.012, 5, `
@@ -250,13 +271,13 @@ export function makeCity(q) {
     pillar: { geo: boxes([2.85, 14.4, 0.7, 0, 7.2, 0], [0.35, 15.4, 1.0, 0, 7.7, 0], [3.4, 0.7, 2, 0, 0.35, 0]), material: pillar },
     bar: { geo: boxes([32, 1.1, 1.8, 0, 0, 0], [32, 0.18, 2.1, 0, 0.66, 0], [32, 0.18, 2.1, 0, -0.66, 0]), material: bar },
     mover: { geo: boxes([2.8, 2.05, 7, 0, 0, 0], [2.2, 0.25, 6.2, 0, 1.12, 0], [3.0, 0.14, 7.2, 0, -0.98, 0]), material: tram },
-  });
-  return { scene, env, water: w, update };
+  }, q);
+  return { scene, env, water: w, update, arrange: arranger(scene, q) };
 }
 
 /* ================================ WORLD 2: ink scroll valley ================================ */
-function rockGeo(seed) {
-  const g = new THREE.CylinderGeometry(1, 1, 1, 22, 18, false).translate(0, 0.5, 0), p = g.attributes.position, r = rng(seed);
+function rockGeo(seed, [around, tall] = [22, 18]) {
+  const g = new THREE.CylinderGeometry(1, 1, 1, around, tall, false).translate(0, 0.5, 0), p = g.attributes.position, r = rng(seed);
   const a = [r() * 9, r() * 9, r() * 9, r() * 9];
   for (let i = 0; i < p.count; i++) {
     const x = p.getX(i), y = p.getY(i), z = p.getZ(i), th = Math.atan2(z, x), rad = Math.hypot(x, z);
@@ -266,18 +287,20 @@ function rockGeo(seed) {
   }
   g.computeVertexNormals(); return g;
 }
-function treeGeo(seed, pine, fine) {
+function treeGeo(seed, pine, leaf) {
   const r = rng(seed), parts = [], tag = (g, v) => { g.deleteAttribute('uv'); if (g.index) g = g.toNonIndexed(); g.setAttribute('aPart', new THREE.BufferAttribute(new Float32Array(g.attributes.position.count).fill(v), 1)); parts.push(g); };
+  const seg = leaf ? 10 : 5, ring = leaf ? 5 : 3;
   const limb = (pts, w) => {
-    const c = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))), g = new THREE.TubeGeometry(c, 10, w, 5), p = g.attributes.position;
-    for (let i = 0; i < p.count; i++) { const u = Math.floor(i / 6) / 10, q = c.getPoint(u), k = 1 - u * 0.8; p.setXYZ(i, q.x + (p.getX(i) - q.x) * k, q.y + (p.getY(i) - q.y) * k, q.z + (p.getZ(i) - q.z) * k); }
+    const c = new THREE.CatmullRomCurve3(pts.map((p) => new THREE.Vector3(...p))), g = new THREE.TubeGeometry(c, seg, w, ring), p = g.attributes.position;
+    for (let i = 0; i < p.count; i++) { const u = Math.floor(i / (ring + 1)) / seg, q = c.getPoint(u), k = 1 - u * 0.8; p.setXYZ(i, q.x + (p.getX(i) - q.x) * k, q.y + (p.getY(i) - q.y) * k, q.z + (p.getZ(i) - q.z) * k); }
     tag(g, 0);
   };
   limb([[0, -0.4, 0], [0.3, 1.5, 0.1], [-0.2, 3, 0.2], [0.9, 4.6, 0]], 0.26);
   const tips = [[0.9, 4.8, 0]];
   for (let i = 0; i < 6; i++) { const y = 1.8 + i * 0.5, s = i % 2 ? -1 : 1, l = 1.7 + r() * 1.7, tip = [s * l + 0.3, y + 0.7 + r(), (r() - 0.5) * 2.4]; limb([[0, y, 0.1], [s * l * 0.5, y + 0.2, tip[2] * 0.4], tip], 0.1); tips.push(tip); }
   for (const t of tips) for (let k = 0; k < (pine ? 2 : 3); k++) {
-    const g = new THREE.IcosahedronGeometry(1, fine ? 2 : 1), s = 0.75 + r() * 0.6;
+    const g = new THREE.IcosahedronGeometry(1, leaf), s = 0.75 + r() * 0.6;
+    if (!leaf) g.attributes.normal.array.set(g.attributes.position.array); // round shading on simple leaves
     g.scale(s * (pine ? 1.5 : 1), s * (pine ? 0.3 : 0.62), s * (pine ? 1.2 : 1)).translate(t[0] + (r() - 0.5) * 1.6, t[1] + (r() - 0.3) * 0.7, t[2] + (r() - 0.5) * 1.3);
     tag(g, 1);
   }
@@ -297,7 +320,7 @@ function pagodaGeo() {
 }
 export function makeInk(q) {
   const scene = new THREE.Scene(), r = rng(77);
-  const env = { fog: C('#e9dcc0'), fogTop: C('#efe4cc'), den: 0.0074, sun: new THREE.Vector3(-0.55, 0.62, 0.45).normalize(), world: 1 };
+  const env = { fog: C('#e9dcc0'), fogTop: C('#efe4cc'), den: thick(0.0074, q), sun: new THREE.Vector3(-0.55, 0.62, 0.45).normalize(), world: 1 };
   scene.add(sky(`
     float ridge(float x,float s){return fbm(vec2(x,s))*.75+.25*pow(vn(vec2(x*1.7,s+4.)),3.);}
     void main(){vec3 d=normalize(vD);float a=atan(d.x,-d.z)+uDist*.00004,y=d.y;
@@ -332,13 +355,13 @@ export function makeInk(q) {
     if (h > 9 && r() < 0.5) trees[1].push({ p: [x, h * 0.93, z], s: [0.75 * -side, 0.75, 0.75], c: C('#23483c') });
     if (r() < 0.055) pag.push({ p: [side * 20, 0, z + 3], s: [2, 2, 2], r: [0, 0.2, 0], c: C('#fff') });
   }
-  bank.forEach((list, i) => scene.add(instanced(rockGeo(i + 3), mat({ frag: rockFrag() }), list)));
+  bank.forEach((list, i) => scene.add(instanced(rockGeo(i + 3, q.rock), mat({ frag: rockFrag() }), list)));
   const treeMat = () => mat({ attrs: '@float aPart;', vary: 'varying float vP;', vert: 'vP=aPart;transformed.x+=sin(uTime*1.3+instanceMatrix[3].z+position.y)*.035*position.y*aPart;', side: THREE.DoubleSide,
     frag: `void main(){vec3 c;vec3 n=normalize(vN);if(vP<.5){c=vec3(.035,.028,.025)*(1.+2.*vn(vL.xy*vec2(9.,3.)));}
       else{float s=vn(vL.xy*5.5+vL.z*3.)*.55+vn(vL.xz*11.+vL.y*7.)*.45;if(s<.43)discard;float l=dot(n,uSun)*.5+.5;
         c=vCol*(.42+.95*l)*(.7+.6*s);c=mix(c,vec3(.9,.62,.45),step(.74,s)*.35*step(.3,vCol.r));}
       c+=c*sparkLight(vW)*1.4;gl_FragColor=vec4(fogged(c,vW),1.);}` });
-  trees.forEach((list, i) => scene.add(instanced(treeGeo(i + 11, i === 1, q.msaa > 2), treeMat(), list)));
+  trees.forEach((list, i) => scene.add(instanced(treeGeo(i + 11, i === 1, q.leaf), treeMat(), list)));
   scene.add(instanced(pagodaGeo(), mat({ frag: `void main(){vec3 n=normalize(vN);float roof=step(1.45,mod(vL.y,1.9))+step(5.6,vL.y);float l=dot(n,uSun)*.5+.5;
     vec3 c=mix(vec3(.62,.13,.07),vec3(.07,.085,.085),sat(roof))*(.45+.8*l);if(roof<.5){float p=step(.8,fract((abs(n.x)>.5?vL.z:vL.x)*1.7+.1));c=mix(mix(vec3(.72,.60,.40),vec3(1.,.72,.35),.4)*(.6+.4*l),c,p);}
     c+=c*sparkLight(vW);gl_FragColor=vec4(fogged(c,vW),1.);}` }), pag));
@@ -350,7 +373,7 @@ export function makeInk(q) {
     vec3 paper=vec3(.66,.60,.445);vec3 c=mix(paper,R,mix(.52,.86,fres));
     c*=.9+.16*fbm(p*vec2(.12,.03));c=mix(c,vec3(.86,.79,.60),st*.75*smoothstep(120.,30.,dist));
     float dk=smoothstep(.62,.8,fbm(p*vec2(.3,.06)-t*.05));c=mix(c,vec3(.10,.13,.13),dk*.34);
-    c+=sparkLight(vW)*.10;gl_FragColor=vec4(fogged(c,vW),1.);}`);
+    c+=sparkLight(vW)*.10;gl_FragColor=vec4(fogged(c,vW),1.);}`, q);
   scene.add(w);
   scene.add(particles(Math.round(420 * q.particles), 0.13, 9, `
     float a=uTime*(1.+r.x)+r.y*40.;w.x=(r.x-.5)*44.+sin(a*.6)*1.5;w.y=mod(r.y*20.-uTime*(1.1+r.z),20.);w.z=-(mod(r.z*90.-uDist,90.)-8.);
@@ -377,7 +400,7 @@ export function makeInk(q) {
         vec2 sc=vec2(atan(vL.x,vL.y)*5.,vL.z*4.);float sc1=abs(length(fract(sc+vec2(step(1.,mod(sc.y,2.))*.5,0.))-.5)-.42);c*=.86+.14*smoothstep(0.,.14,sc1);
         c*=.5+.62*l;float eye=length(vec3(abs(vL.x)-.72,vL.y-.28,vL.z+2.35));c=mix(c,vec3(.02),smoothstep(.24,.19,eye));
         c+=c*sparkLight(vW);gl_FragColor=vec4(fogged(c,vW),1.);}`, `float sw=(position.z+3.3)*.16;transformed.x+=sin(uTime*5.+aV*20.-position.z*.9)*sw*.55;`) },
-  });
+  }, q);
   update.koi = true; scene.children[scene.children.length - 1].material.side = THREE.DoubleSide;
-  return { scene, env, water: w, update };
+  return { scene, env, water: w, update, arrange: arranger(scene, q) };
 }
