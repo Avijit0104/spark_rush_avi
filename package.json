@@ -1,0 +1,1 @@
+{"type":"module","private":true,"name":"spark-rush","scripts":{"start":"node server/dev.mjs","test":"node test/room.test.mjs"}}

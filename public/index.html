@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0b0a24">
+<meta name="description" content="Hold to fly, flick to dodge, catch the spark. A flying chase through worlds that change when the spark is caught.">
+<title>Spark Rush</title>
+<link rel="icon" href="icon.svg">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Baloo+Da+2:wght@500;700;800&display=swap">
+<link rel="stylesheet" href="style.css">
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.180.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.180.0/examples/jsm/"}}</script>
+</head>
+<body data-state="load">
+<canvas id="view" aria-label="Spark Rush game view"></canvas>
+<div id="hud" aria-hidden="true">
+  <ol id="board"></ol>
+  <div class="stat solo"><b id="held">0.0</b><span>seconds held</span></div>
+  <div class="stat right"><b id="clock">2:00</b><span>left</span></div>
+  <div id="tag"></div>
+  <div id="tags"></div>
+  <div id="gauge">
+    <svg viewBox="0 0 200 104" aria-hidden="true"><path class="track" d="M16 98A84 84 0 0 1 184 98" pathLength="100"/><path id="arc" d="M16 98A84 84 0 0 1 184 98" pathLength="100"/><g id="ticks"></g></svg>
+    <div id="speed"><b>0</b><span>km/h</span></div>
+    <div id="light"><i></i></div>
+  </div>
+</div>
+<p id="say" role="status"></p>
+<p id="count" aria-live="assertive"></p>
+<p id="pop" aria-hidden="true"></p>
+<section id="title">
+  <h1>Spark <br>Rush</h1>
+  <p>Hold to fly. Flick to dodge. <br>Catch the spark.</p>
+  <label for="name">Your name</label>
+  <input id="name" maxlength="14" autocomplete="nickname" spellcheck="false" placeholder="Type your name">
+  <div class="row"><button id="host">Play with friends</button><button id="go" class="alt">Fly solo</button></div>
+  <form id="joinform" class="row"><input id="code" aria-label="Room code" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Room code"><button class="alt">Join</button></form>
+  <p id="note" role="status"></p>
+</section>
+<section id="lobby">
+  <div class="sheet">
+    <p>Room code</p><h2 id="l-code"></h2>
+    <button id="invite">Copy invite link</button>
+    <ul id="l-players"></ul>
+    <div id="l-host">
+      <div class="set"><span>Bots</span><button id="less" class="alt" aria-label="Fewer bots">−</button><b id="l-bots">0</b><button id="more" class="alt" aria-label="More bots">+</button></div>
+      <label class="set" for="l-open"><span>Let anyone join</span><input type="checkbox" id="l-open"></label>
+    </div>
+    <button id="l-start">Start the chase</button>
+    <p id="l-wait"></p>
+    <button id="l-leave" class="plain">Leave room</button>
+  </div>
+</section>
+<section id="end">
+  <p id="e-lead">You carried the light for</p>
+  <h2><span id="r-held">0</span> seconds</h2>
+  <dl><div><dt>Sparks caught</dt><dd id="r-catch"></dd></div><div><dt>Close calls</dt><dd id="r-near"></dd></div><div><dt>Best</dt><dd id="r-best"></dd></div></dl>
+  <ol id="table"></ol>
+  <button id="again">Fly again</button>
+  <button id="home" class="plain">Main menu</button>
+</section>
+<section id="pause"><h2 id="p-title">Paused</h2><button id="resume">Keep flying</button><button id="quit" class="plain">Leave</button></section>
+<button id="sound" class="mini">Sound on</button>
+<p id="credit">Created by Avijit Bose</p>
+<div id="load"><i></i><span>Folding the crane</span></div>
+<script type="module" src="src/main.js"></script>
+</body>
+</html>

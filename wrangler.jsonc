@@ -1,0 +1,11 @@
+{
+  "name": "spark-rush",
+  "main": "server/worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "durable_objects": { "bindings": [
+    { "name": "ROOMS", "class_name": "RoomObject" },
+    { "name": "DIRECTORY", "class_name": "DirectoryObject" }
+  ] },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["RoomObject", "DirectoryObject"] }]
+}

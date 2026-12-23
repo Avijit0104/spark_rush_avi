@@ -1,0 +1,358 @@
+import * as THREE from 'three';
+import { Sim, autopilot, pull, slow, touchesSpark, RUN_TIME, FIELD } from './sim.js';
+import { Net, newCode } from './net.js';
+import { U } from './shaders.js';
+import { makeCity, makeInk } from './worlds.js';
+import { makeCrane, makeGlows, makeRibbon } from './actors.js';
+import { Painter } from './post.js';
+import { Sound } from './audio.js';
+
+const $ = (id) => document.getElementById(id), body = document.body, canvas = $('view');
+const coarse = matchMedia('(pointer:coarse)').matches, calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const Q = {
+  high: { dpr: 1.5, mp: 2.8, msaa: 4, refl: 0.5, blur: true, particles: 1 },
+  medium: { dpr: 1.5, mp: 1.0, msaa: 2, refl: 0.36, blur: true, particles: 0.6 },
+  low: { dpr: 1, mp: 0.5, msaa: 0, refl: 0.25, blur: false, particles: 0.35 },
+};
+function builtInGraphics() {
+  const gl = document.createElement('canvas').getContext('webgl2'), ex = gl?.getExtension('WEBGL_debug_renderer_info');
+  const name = ex ? gl.getParameter(ex.UNMASKED_RENDERER_WEBGL) : ''; gl?.getExtension('WEBGL_lose_context')?.loseContext();
+  return /intel(?!.*arc)|radeon(\(tm\))? (vega|graphics)|swiftshader|llvmpipe/i.test(name);
+}
+const params = new URLSearchParams(location.search);
+const q = { ...(Q[params.get('q')] || (coarse || builtInGraphics() ? Q.medium : Q.high)) };
+for (const k of ['dpr', 'msaa', 'refl']) if (params.has(k)) q[k] = +params.get(k);
+const state = (s) => { if (s !== undefined) body.dataset.state = s; return body.dataset.state; };
+
+/* ---------------- set up ---------------- */
+let renderer;
+try { renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' }); }
+catch { document.querySelector('#load span').textContent = 'This browser can\'t show 3D graphics. Try the latest Chrome, Edge or Safari.'; throw new Error('no webgl'); }
+renderer.toneMapping = THREE.NoToneMapping; renderer.outputColorSpace = THREE.LinearSRGBColorSpace; renderer.setClearColor(0, 1);
+await Promise.race([Promise.all([document.fonts.load('700 100px "Baloo Da 2"', 'চা'), document.fonts.load('800 60px "Baloo Da 2"', 'Spark')]), new Promise((r) => setTimeout(r, 4000))]).catch(() => {});
+
+const cam = new THREE.PerspectiveCamera(62, 1, 0.4, 700);
+const worlds = [makeCity(q), makeInk(q)], painter = new Painter(renderer, q), sound = new Sound();
+const shared = new THREE.Group(), crane = makeCrane(), glows = makeGlows();
+const tail = makeRibbon(44, 0.3, '#ff7a30', '#11181a'), sparkTail = makeRibbon(44, 0.42, '#ffb040', '#c8360f');
+const tips = [-1, 1].map(() => makeRibbon(22, 0.07, '#8f7bff', '#2b3436'));
+shared.add(crane.root, glows.mesh, tail.mesh, sparkTail.mesh, ...tips.map((t) => t.mesh));
+
+let scale = 1;
+function resize() {
+  const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio || 1, q.dpr, Math.sqrt(q.mp * 1e6 / (w * h))) * scale;
+  renderer.setPixelRatio(1); renderer.setSize(Math.round(w * dpr), Math.round(h * dpr), false);
+  painter.resize(Math.round(w * dpr), Math.round(h * dpr)); cam.aspect = w / h;
+}
+addEventListener('resize', resize);
+
+/* ---------------- one run ---------------- */
+let sim, brain = {}, shown = 0, morph = 0, morphTo = 0, bits = [], shake = 0, hit = 0, rush = 0, view = { x: 0, y: 5, roll: 0, fov: 62, side: 1 };
+const input = { hold: false, tx: 0, ty: 4, flick: null };
+const told = {};
+function newRun(seed, remote = false) {
+  sim = new Sim(seed, remote); sim.empty = state() !== 'play'; brain = {}; shown = sim.world; morph = 0; bits = []; hit = shake = 0;
+  input.tx = 0; input.ty = 4; input.flick = null; input.hold = ptr !== null || keys.size > 0; [tail, sparkTail, ...tips].forEach((r) => r.clear());
+}
+
+let sayT = 0, sayQ = [];
+function say(text, secs = 2.6, now = true) { if (now) sayQ = []; sayQ.push([text, secs]); if (now || sayT <= 0) nextSay(); }
+function nextSay() { const n = sayQ.shift(); if (!n) { $('say').classList.remove('on'); sayT = 0; return; } $('say').textContent = n[0]; $('say').classList.add('on'); sayT = n[1]; }
+function pop(text) { const p = $('pop'); p.textContent = text; p.classList.remove('on'); void p.offsetWidth; p.classList.add('on'); }
+function burst(x, y, z, n, col, power) { for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, b = Math.random() * 2 - 1, s = power * (0.4 + Math.random()); bits.push({ x, y, z, vx: Math.cos(a) * s, vy: b * s, vz: Math.sin(a) * s, t: 0, life: 0.5 + Math.random() * 0.7, col, size: 0.12 + Math.random() * 0.22 }); } if (bits.length > 110) bits.splice(0, bits.length - 110); }
+const GOLD = new THREE.Color('#ffb547'), CORAL = new THREE.Color('#ff5a2e'), EMBER = new THREE.Color('#ff9a3c'), PALE = new THREE.Color('#ffe6b8');
+
+/* ---------------- friends ---------------- */
+const COLORS = ['#ff5a3c', '#2ec4b6', '#ffb52e', '#a06bff', '#ff5fa2', '#57b8ff', '#8fd14f', '#f4efe6'];
+const others = new Map(); // id -> everything we draw for another flyer
+const net = new Net(onNet); let room = null, race = null, snap = null, sentAt = 0, claimAt = 0, trailing = false;
+const me = () => room?.players.find((p) => p.id === net.id);
+const nameOf = (id) => id === net.id ? 'You' : room?.players.find((p) => p.id === id)?.name || 'Someone';
+const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
+const person = (p, value) => { const li = el('li', p.id === net.id ? 'me' : ''), dot = el('i', 'dot'); dot.style.setProperty('--c', COLORS[p.seat]); li.append(dot, el('span', 'nm', p.name)); if (value !== undefined) li.append(el('span', 'v', value)); return li; };
+function clearOthers() { for (const o of others.values()) { shared.remove(o.crane.root, o.tail.mesh); o.crane.root.traverse((m) => m.geometry?.dispose()); o.crane.paper.dispose(); o.tail.mesh.geometry.dispose(); o.tail.mesh.material.dispose(); o.tag.remove(); } others.clear(); }
+function flyerFor(id) {
+  let o = others.get(id); if (o) return o; const info = room.players.find((p) => p.id === id); if (!info) return null;
+  const c = COLORS[info.seat]; o = { name: info.name, crane: makeCrane(c, 0.5), tail: makeRibbon(30, 0.24, c, new THREE.Color(c).multiplyScalar(0.35)), tag: el('span', '', info.name), color: new THREE.Color(c), x: 0, y: 4, d: 0, fresh: true, met: 0, metT: 0, p: { vx: 0, vy: 0, light: 1, stun: 0, roll: 0, rollX: 0, hold: false } };
+  o.tag.style.color = c; $('tags').append(o.tag); shared.add(o.crane.root, o.tail.mesh); others.set(id, o); return o;
+}
+function onNet(m) {
+  if (m.t === 'no') {
+    const why = { missing: "There's no room with that code.", full: 'That room is full.', taken: 'taken', idle: 'The room closed because nobody was playing.', lost: 'The connection was lost.', offline: "Can't reach the game server. Check your internet." }[m.why] || 'Could not join.';
+    if (m.why === 'taken') return net.open(newCode(), myName(), true);
+    goHome(why); return;
+  }
+  if (m.t === 'wait') { if (race) say('Reconnecting...', 1.5); else $('l-wait').textContent = 'Reconnecting...'; return; }
+  if (m.t === 'lobby') { room = m; const mine = me(); if (mine) crane.uni.uTint.value.set(COLORS[mine.seat]); if (m.phase === 'lobby') { if (race && m.results) results(m.results); else if (state() !== 'end') { race = null; showLobby(); } } if (state() === 'end') endButtons(); if (state() === 'lobby') showLobby(); return; }
+  if (m.t === 'go') {
+    race = { at: m.at, counted: 9 }; snap = null; clearOthers(); state('play'); body.classList.add('online'); body.classList.remove('solo-run'); newRun(m.seed, true); view.side = 0; trailing = false;
+    Object.assign(sim.p, { d: m.d, x: m.x, y: m.y, tx: m.x, ty: m.y }); input.tx = m.x; input.ty = m.y; sim.world = shown = m.world; sim.t = Math.max(0, (net.now() - m.at) / 1000); $('board').textContent = ''; say(sim.t > 0 ? 'Catch the spark!' : 'Hold the spark the longest', 2.6); return;
+  }
+  if (!race) return;
+  if (m.t === 'warp') { Object.assign(sim.p, { d: m.d, x: m.x, y: m.y, tx: m.x, ty: m.y, stun: 0, safe: 1.5 }); input.tx = m.x; input.ty = m.y; return; }
+  if (m.t === 's') {
+    snap = m; snap.by = m.s[3]; const seen = new Set();
+    for (const a of m.p) { seen.add(a[0]); if (a[0] === net.id) { sim.heldTime = a[12]; continue; } const o = flyerFor(a[0]); if (!o) continue; o.at = m.k; o.g = { d: a[1], x: a[2], y: a[3], speed: a[6] }; Object.assign(o.p, { vx: a[4], vy: a[5], light: a[7], hold: !!(a[8] & 1), stun: a[9], rollX: a[11] }); if (a[10] > o.p.roll + 0.1 || !a[10]) o.p.roll = a[10]; }
+    for (const [id, o] of others) if (!seen.has(id)) { shared.remove(o.crane.root, o.tail.mesh); o.tag.remove(); others.delete(id); }
+    if (m.s[5] !== sim.world) turnWorld(m.s[5]); board(m); return;
+  }
+  if (m.t === 'ev') {
+    const mine = m.id === net.id, p = sim.p, at = others.get(m.id);
+    if (m.k === 'catch') {
+      if (m.world !== sim.world) turnWorld(m.world); if (snap) snap.by = m.id;
+      if (mine) { p.light = 1; p.tired = false; p.safe = Math.max(p.safe, 1.6); sim.catches++; sound.fx('catch'); burst(p.x, p.y, 0, 44, GOLD, 17); shake = 0.45; navigator.vibrate?.([20, 40, 30]); say(m.from ? `You stole it from ${nameOf(m.from)}!` : 'You have the spark!', 1.9); }
+      else { sound.fx('escape'); if (at) burst(at.x, at.y, -(at.d - p.d), 26, GOLD, 12); say(m.from === net.id ? `${nameOf(m.id)} stole your spark!` : `${nameOf(m.id)} has the spark`, 1.8); }
+    } else if (m.k === 'drop' || m.k === 'escape') say(mine ? (m.k === 'drop' ? 'You dropped the spark!' : 'It slipped away. Catch it again!') : 'The spark is free!', 1.6);
+    else if (m.k === 'bump') bumped(m);
+  }
+}
+function turnWorld(w) { sim.world = w; if (morph > 0) shown = morphTo; morphTo = w; if (shown !== w) morph = 0.0001; }
+// Whoever touches something slows down: here, one flyer touching another.
+function bumped(m) {
+  const p = sim.p, a = m.by === net.id, b = m.to === net.id; if (!a && !b) return; const o = others.get(a ? m.to : m.by); if (o) { if (m.roll) o.met = sim.t + 1.1; else o.metT = sim.t + 5; }
+  const hurt = b || !m.roll; sound.fx(hurt ? 'hit' : 'near'); burst(p.x, p.y, -0.5, 14, hurt ? CORAL : PALE, 11);
+  if (hurt && slow(p, b && m.roll ? 1 : 0.55, (b ? m.dir : -m.dir) * 14)) { input.tx = p.tx; input.ty = p.ty; shake = 0.7; hit = 0.7; navigator.vibrate?.(50); }
+  pop(b && m.roll ? `${nameOf(m.by)} hit you!` : m.roll ? 'Got them!' : 'Bump!');
+}
+function board(m) {
+  const list = room.players.map((p) => ({ ...p, held: m.p.find((a) => a[0] === p.id)?.[12] || 0 })).sort((a, b) => b.held - a.held || a.seat - b.seat), b = $('board'), sig = list.map((p) => p.id + ':' + Math.floor(p.held)).join() + snap.by;
+  if (b.dataset.sig === sig) return; b.dataset.sig = sig; b.replaceChildren(...list.map((p) => { const li = person(p, Math.floor(p.held) + 's'); if (p.id === snap.by) li.classList.add('has'); return li; }));
+}
+const inviteUrl = () => `${location.origin}${location.pathname}?room=${net.code}`;
+function showLobby() {
+  if (state() !== 'lobby') { state('lobby'); body.classList.remove('online', 'solo-run', 'ink'); clearOthers(); newRun(7); $('invite').textContent = navigator.share && coarse ? 'Invite friends' : 'Copy invite link'; }
+  $('l-code').textContent = net.code; const host = room.host === net.id, n = room.players.length;
+  $('l-players').replaceChildren(...room.players.map((p) => { const li = person(p); if (p.id === room.host) li.append(el('span', 'sub', 'host')); else if (p.bot) li.append(el('span', 'sub', 'bot')); return li; }));
+  $('l-host').hidden = !host; $('l-start').hidden = !host; $('l-start').disabled = n < 2; $('l-bots').textContent = room.players.filter((p) => p.bot).length; $('l-open').checked = room.open; $('less').disabled = !room.players.some((p) => p.bot); $('more').disabled = n >= 8;
+  $('l-wait').textContent = !host ? `Waiting for ${nameOf(room.host)} to start` : n < 2 ? 'Invite a friend or add a bot' : `${n} of 8 seats filled`;
+}
+function results(list) {
+  room.results = null; race = null; state('end'); input.hold = false; $('say').classList.remove('on'); sayQ = []; sayT = 0; clearOthers();
+  const w = list[0], tie = w.held < 0.05; $('e-lead').textContent = tie ? 'Nobody caught it this time' : w.id === net.id ? 'Your light burned longest!' : `${w.name} kept the light`;
+  $('r-held').textContent = w.held.toFixed(1); $('table').replaceChildren(...list.map((p) => person(p, p.held.toFixed(1) + 's'))); endButtons();
+}
+function endButtons() { const host = room?.host === net.id; $('again').textContent = host ? 'Race again' : 'Back to the room'; $('home').textContent = 'Leave room'; }
+const myName = () => { const n = $('name').value.trim(); if (n) localStorage.setItem('spark-name', n); return n; };
+function enter(code, create) {
+  if (!myName()) { $('note').textContent = 'Type your name first.'; $('name').focus(); return; }
+  sound.start(); $('note').textContent = create ? 'Making a room...' : 'Joining...'; race = null; net.open(code, myName(), create);
+}
+function goHome(note = '') { net.leave(); room = race = null; clearOthers(); body.classList.remove('online', 'ink'); state('title'); newRun(7); crane.uni.uTint.value.set(COLORS[0]); $('note').textContent = note; if (location.search.includes('room=')) history.replaceState(null, '', location.pathname); }
+$('host').onclick = () => enter(newCode(), true);
+$('joinform').onsubmit = (e) => { e.preventDefault(); let c = $('code').value.trim(); try { c = new URL(c).searchParams.get('room') || c; } catch { /* a plain code */ } c = c.toUpperCase(); if (!/^[A-Z0-9]{4,8}$/.test(c)) { $('note').textContent = 'Type the 4-letter room code.'; $('code').focus(); return; } enter(c, false); };
+$('invite').onclick = async () => { const url = inviteUrl(); try { if (navigator.share && coarse) await navigator.share({ title: 'Spark Rush', text: `Join my Spark Rush room: ${net.code}`, url }); else { await navigator.clipboard.writeText(url); $('invite').textContent = 'Link copied'; setTimeout(() => { $('invite').textContent = 'Copy invite link'; }, 1600); } } catch (e) { if (e.name !== 'AbortError') $('invite').textContent = url; } };
+const bots = (d) => net.say({ t: 'bots', n: room.players.filter((p) => p.bot).length + d }); $('less').onclick = () => bots(-1); $('more').onclick = () => bots(1);
+$('l-open').onchange = (e) => net.say({ t: 'open', v: e.target.checked }); $('l-start').onclick = () => { sound.start(); net.say({ t: 'start' }); };
+$('l-leave').onclick = $('home').onclick = $('quit').onclick = () => { sound.start(); goHome(); };
+
+// Everything an online race needs each moment, on top of the normal flying rules.
+function online(dt) {
+  const p = sim.p, k = (net.now() - race.at) / 1000;
+  if (k < 0) { const n = Math.ceil(-k); if (n <= 3 && n < race.counted) { race.counted = n; count(n); } } else if (race.counted > 0 && k < 1.5) { race.counted = 0; count('Go!'); }
+  const lag = snap ? Math.max(0, Math.min(0.6, k - snap.k)) : 0, e = 1 - Math.exp(-dt * 12);
+  for (const o of others.values()) { if (!o.g) continue; const td = o.g.d + (k > 0 ? o.g.speed * lag : 0), tx = o.g.x + o.p.vx * Math.min(lag, 0.12), ty = o.g.y + o.p.vy * Math.min(lag, 0.12);
+    if (o.fresh || Math.abs(td - o.d) > 60) { o.d = td; o.x = tx; o.y = ty; o.fresh = false; o.tail.clear(); } else { o.d += (k > 0 ? o.g.speed * dt : 0); o.d += (td - o.d) * e * 0.6; o.x += (tx - o.x) * e; o.y += (ty - o.y) * e; } o.p.roll = Math.max(0, o.p.roll - dt); }
+  const s = sim.s;
+  if (snap) { const [sd, sx, sy, , calmFor] = snap.s, holder = others.get(snap.by); s.held = snap.by === net.id; s.calm = Math.max(0, calmFor - lag);
+    if (s.held) { s.d = p.d; s.x = p.x; s.y = p.y; } else if (holder) { s.d = holder.d; s.x = holder.x; s.y = holder.y; }
+    else { const td = sd + (calmFor > 0 ? 95 : 49) * lag; if (Math.abs(td - s.d) > 40) s.d = td; else { s.d += (calmFor > 0 ? 95 : 49) * dt; s.d += (td - s.d) * e; } s.x += (sx - s.x) * e; s.y += (sy - s.y) * e; }
+    const r = pull(p, s.d, others.values(), s.held); sim.mod = r.mod; if (r.trail && !trailing && !told.trail) { told.trail = true; say('Riding a trail makes you faster!', 1.8); } trailing = r.trail; }
+  return k;
+}
+function touching(k) {
+  const p = sim.p, s = sim.s; if (!snap || k < 0) return;
+  if (!snap.by && touchesSpark(s, p) && k > claimAt) { claimAt = k + 0.25; net.say({ t: 'claim' }); }
+  for (const [id, o] of others) { if (o.fresh || Math.abs(o.d - p.d) > 2.6 || Math.hypot(o.x - p.x, o.y - p.y) > 2.2) continue;
+    if (p.roll > 0) { if (o.met > sim.t) continue; o.met = sim.t + 0.3; net.say({ t: 'bump', to: id }); } else if (p.safe <= 0 && o.p.roll <= 0 && o.metT < sim.t) { o.metT = sim.t + 0.6; net.say({ t: 'touch', to: id }); } }
+  if (k > sentAt + 0.07 || k < sentAt) { sentAt = k; const f = (v) => Math.round(v * 100) / 100; net.say({ t: 'st', k: f(k), d: f(p.d), x: f(p.x), y: f(p.y), vx: f(p.vx), vy: f(p.vy), sp: f(p.speed), l: f(p.light), h: p.hold, sn: f(p.stun), sf: f(p.safe), r: f(p.roll), rx: f(p.rollX) }); }
+}
+function count(n) { const c = $('count'); c.textContent = n; c.classList.remove('on'); void c.offsetWidth; c.classList.add('on'); sound.fx(n === 'Go!' ? 'ready' : 'ember'); }
+
+function start() {
+  if (race || (room && state() === 'end')) { if (room.host === net.id && room.players.length > 1) net.say({ t: 'start' }); else { state('x'); showLobby(); } return; }
+  sound.start(); body.classList.remove('online'); body.classList.add('solo-run'); $('note').textContent = ''; myName(); $('home').textContent = 'Main menu'; $('e-lead').textContent = 'You carried the light for'; state('play'); newRun((Math.random() * 1e9) | 0); for (const k in told) delete told[k]; view.side = 1;
+  say('Every world once had its own light.', 2.4); say('Now one spark is left, and it never stays still.', 2.7, false);
+}
+function finish() {
+  state('end'); input.hold = false; say('', 0); $('say').classList.remove('on');
+  const h = sim.heldTime, best = Math.max(h, +localStorage.getItem('spark-best') || 0); localStorage.setItem('spark-best', best.toFixed(1));
+  $('r-held').textContent = h.toFixed(1); $('r-catch').textContent = sim.catches; $('r-near').textContent = sim.near; $('r-best').textContent = best.toFixed(1) + 's';
+  $('again').focus({ preventScroll: true });
+}
+$('go').onclick = $('again').onclick = start;
+$('resume').onclick = () => { sound.start(); state('play'); };
+const soundLabel = () => { $('sound').textContent = sound.on ? 'Sound on' : 'Sound off'; }; soundLabel();
+$('sound').onclick = () => { sound.toggle(); soundLabel(); };
+const pause = () => { if (state() === 'play') { state('pause'); input.hold = false; $('p-title').textContent = race ? 'Autopilot is flying' : 'Paused'; if (!race) sound.ctx?.suspend(); } };
+document.addEventListener('visibilitychange', () => { if (document.hidden) { if (race) { input.hold = false; sound.ctx?.suspend(); } else pause(); } else if (race) sound.ctx?.resume(); });
+
+/* ---------------- hold, drag, flick ---------------- */
+let ptr = null, trail = [];
+const span = () => Math.min(innerWidth * 0.8, 620);
+canvas.addEventListener('pointerdown', (e) => {
+  if (state() !== 'play' || ptr !== null || e.button > 0) return;
+  ptr = e.pointerId; try { canvas.setPointerCapture(ptr); } catch { /* pointer already gone */ }
+  trail = [{ x: e.clientX, y: e.clientY, t: e.timeStamp }]; input.hold = true; input.tx = sim.p.x; input.ty = sim.p.y; told.hold = true;
+});
+canvas.addEventListener('pointermove', (e) => {
+  if (e.pointerId !== ptr) return;
+  for (const ev of e.getCoalescedEvents?.().length ? e.getCoalescedEvents() : [e]) {
+    const l = trail[trail.length - 1], k = 19 / span();
+    input.tx = Math.max(-FIELD.x, Math.min(FIELD.x, input.tx + (ev.clientX - l.x) * k));
+    input.ty = Math.max(FIELD.yMin, Math.min(FIELD.yMax, input.ty - (ev.clientY - l.y) * k));
+    trail.push({ x: ev.clientX, y: ev.clientY, t: ev.timeStamp });
+  }
+  const n = trail[trail.length - 1]; while (trail.length > 2 && n.t - trail[0].t > 80) trail.shift();
+  const dx = n.x - trail[0].x, dy = n.y - trail[0].y;
+  if (Math.hypot(dx, dy) > span() * 0.3 && sim.p.rollCd <= 0) { input.flick = { x: dx, y: -dy }; trail = [n]; }
+});
+const lift = (e) => { if (e.pointerId === ptr) { ptr = null; input.hold = keys.size > 0; } };
+canvas.addEventListener('pointerup', lift); canvas.addEventListener('pointercancel', lift);
+canvas.addEventListener('contextmenu', (e) => e.preventDefault());
+
+const keys = new Set(), MOVE = { KeyA: [-1, 0], ArrowLeft: [-1, 0], KeyD: [1, 0], ArrowRight: [1, 0], KeyW: [0, 1], ArrowUp: [0, 1], KeyS: [0, -1], ArrowDown: [0, -1], ShiftLeft: [0, 0] };
+addEventListener('keydown', (e) => {
+  if (e.code === 'Escape' || e.code === 'KeyP') { state() === 'pause' ? $('resume').click() : pause(); return; }
+  if (state() !== 'play') return;
+  if (e.code === 'Space') { e.preventDefault(); if (!e.repeat) { const d = keyDir(); input.flick = d.x || d.y ? d : Math.hypot(sim.p.vx, sim.p.vy) > 3 ? { x: sim.p.vx, y: sim.p.vy } : { x: sim.p.x > 0 ? -1 : 1, y: 0 }; } }
+  if (MOVE[e.code]) { e.preventDefault(); if (!keys.size && ptr === null) { input.tx = sim.p.x; input.ty = sim.p.y; } keys.add(e.code); input.hold = true; told.hold = true; }
+});
+addEventListener('keyup', (e) => { keys.delete(e.code); if (!keys.size && ptr === null) input.hold = false; });
+addEventListener('blur', () => { keys.clear(); ptr = null; input.hold = false; });
+const keyDir = () => { let x = 0, y = 0; for (const k of keys) { x += MOVE[k][0]; y += MOVE[k][1]; } return { x, y }; };
+
+/* ---------------- what happens when the rules say something happened ---------------- */
+function react(playing) {
+  for (const e of sim.events.splice(0)) {
+    const p = sim.p; if (playing) sound.fx(e.type);
+    if (e.type === 'ember') burst(p.x, p.y, -1, 3, EMBER, 4);
+    if (e.type === 'near') { burst(p.x, p.y, 0, 9, PALE, 9); if (playing) pop('Close!'); }
+    if (e.type === 'roll') { burst(p.x, p.y, 0, 7, PALE, 6); told.roll = true; }
+    if (e.type === 'hit') { shake = 1; hit = 1; burst(p.x, p.y, -0.5, 26, CORAL, 14); navigator.vibrate?.(60); }
+    if (e.type === 'catch') {
+      if (morph > 0) shown = morphTo; morphTo = e.world; morph = 0.0001; shake = 0.45; burst(p.x, p.y, 0, 44, GOLD, 17); navigator.vibrate?.([20, 40, 30]);
+      if (playing) say(sim.catches === 1 ? 'It remembers another world.' : ['Hold on to it!', 'The world turns again.', 'Keep it burning!'][sim.catches % 3], 2.2);
+    }
+    if (!playing) continue;
+    if (e.type === 'drop') say('You dropped the spark!', 1.6);
+    if (e.type === 'escape') say('It slipped away. Catch it again!', 1.9);
+    if (e.type === 'slip') pop('Just missed!');
+    if (e.type === 'tired') { $('light').classList.remove('tired'); void $('light').offsetWidth; $('light').classList.add('tired'); say('Out of light! Let go to recharge.', 1.8); }
+    if (race && e.type === 'hit' && snap?.by === net.id) net.say({ t: 'drop' });
+    if (e.type === 'hit') pop('Slowed!');
+    if (e.type === 'over') finish();
+  }
+}
+function coach() {
+  const p = sim.p; if (sayT > 0 || (race && sim.t < 0.1)) return;
+  if (!told.hold) say(coarse ? 'Hold anywhere and drag to fly' : 'Hold the mouse and drag to fly', 0.6);
+  else if (!told.rest && p.light < 0.4) { told.rest = true; say('Let go to glide and recharge', 2.4); }
+  else if (!told.roll && !told.rollHint && p.d > 200) { told.rollHint = true; say(coarse ? 'Flick to dodge' : 'Flick the mouse or press Space to dodge', 2.6); }
+  else if (!told.chase && p.d > 420) { told.chase = true; say(race ? 'Flick into whoever has the spark to steal it' : 'Follow the spark ahead and touch it', 2.6); }
+}
+
+/* ---------------- drawing one frame ---------------- */
+const v3 = new THREE.Vector3(), centre = new THREE.Vector2(0.5, 0.5), sparkPos = new THREE.Vector3();
+const bent = (x, z) => x + U.uBend.value * Math.min(z, 0) ** 2 * 0.00055;
+function draw(dt, now) {
+  const p = sim.p, s = sim.s, st = state(), playing = st === 'play', tall = cam.aspect < 0.85, title = st === 'title' || st === 'load' || st === 'lobby', holder = race && snap ? others.get(snap.by) : null;
+  U.uTime.value = now; U.uDist.value = p.d; U.uSpeed.value = p.speed;
+  U.uBend.value = Math.sin(p.d * 0.0021) * 0.75 + Math.sin(p.d * 0.0008 + 2) * 0.5;
+  const sp = Math.max(0, (p.speed - 38) / 24); rush += ((calm ? 0 : Math.min(1.2, sp)) - rush) * Math.min(1, dt * 4);
+  shake = Math.max(0, shake - dt * 1.7); hit = Math.max(0, hit - dt * 2);
+
+  crane.root.position.set(p.x, p.y, 0); crane.pose(p, dt);
+  for (const o of others.values()) { o.crane.root.visible = !o.fresh; if (o.fresh) continue; const z = -(o.d - p.d); o.crane.root.position.set(o.x, o.y, z); o.crane.pose(o.p, dt); o.crane.root.visible = z < 12 && z > -260; }
+  if (s.held || holder) { const a = now * 4.2, r = 1.9, h = holder || { x: p.x, y: p.y, d: p.d }; sparkPos.set(h.x + Math.cos(a) * r, h.y + 0.75 + Math.sin(a * 0.7) * 0.6, -(h.d - p.d) + Math.sin(a) * r); }
+  else sparkPos.set(s.x, s.y, -(s.d - p.d));
+  U.uSpark.value.set(bent(sparkPos.x, sparkPos.z), sparkPos.y, sparkPos.z); U.uSparkI.value = (s.held || holder ? 1.3 : 2.4) * (1 + 0.15 * Math.sin(now * 13));
+
+  // Camera: behind the crane in play, drifting round to the side on the title screen.
+  const want = title ? 1 : 0; view.side += (want - view.side) * Math.min(1, dt * 1.6);
+  const e = view.side * view.side * (3 - 2 * view.side), k = 1 - Math.exp(-dt * 7);
+  view.x += (p.x - view.x) * k; view.y += (p.y - view.y) * k; view.roll += (-p.vx * 0.006 - view.roll) * Math.min(1, dt * 5);
+  const back = (tall ? 11.5 : 9.2) - rush * 1.1, sh = calm ? 0 : shake * shake;
+  const orbit = e * (0.62 + Math.sin(now * 0.13) * 0.16), dist = back - e * (tall ? 0.5 : 2.6);
+  cam.position.set(view.x * (0.8 + 0.2 * e) + Math.sin(orbit) * dist + Math.sin(now * 61) * 0.3 * sh, Math.max(0.9, view.y * 0.82 + 2.3 - e * 1.9 + Math.sin(now * 73) * 0.3 * sh), Math.cos(orbit) * dist);
+  const lx = view.x * 0.9 - (tall ? 0 : e * 2.7), ly = view.y * 0.84 + 0.55 + e * (tall ? -1.7 : 0.15);
+  cam.up.set(Math.sin(view.roll), Math.cos(view.roll), 0); cam.lookAt(lx, ly, -16 + e * 14.5);
+  view.fov += ((tall ? 74 : 60) + rush * 13 - view.fov) * Math.min(1, dt * 4); cam.fov = view.fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld();
+
+  // Glows, embers, ribbons.
+  glows.begin();
+  const tw = 1 + 0.12 * Math.sin(now * 17);
+  glows.add(sparkPos.x, sparkPos.y, sparkPos.z, (s.held ? 1.7 : holder ? 2.6 : 3.4) * tw * (1 + Math.max(0, -sparkPos.z) * 0.024), GOLD, 2.1, 1);
+  for (const row of sim.visibleRows(p.d - 4, p.d + 150)) for (const m of row.embers) if (!sim.taken.has(m.id)) glows.add(m.x, m.y + Math.sin(now * 2.4 + m.d) * 0.14, -(m.d - p.d), 0.78 + 0.1 * Math.sin(now * 6 + m.d), EMBER, 1.15);
+  if (shown === 0 && morph === 0) glows.add(p.x, p.y - 0.1, 0.15, 1.5, CORAL, 0.05 + p.light * 0.24);
+  for (const o of others.values()) { const z = -(o.d - p.d); if (o.fresh || z > 9 || z < -260) { o.tail.mesh.visible = false; continue; } o.tail.mesh.visible = true; if (shown === 0 && morph === 0) glows.add(o.x, o.y - 0.1, z + 0.15, 1.6 + Math.max(0, -z) * 0.012, o.color, 0.12 + o.p.light * 0.3); o.tail.uni.uA.value = 0.3 + o.p.light * 0.7; o.tail.update(o.x, o.y + 0.05, o.d - 1.2, p.d, cam.position); }
+  for (let i = bits.length - 1; i >= 0; i--) { const b = bits[i]; b.t += dt; if (b.t > b.life) { bits.splice(i, 1); continue; } b.x += b.vx * dt; b.y += b.vy * dt - dt * 2 * b.t; b.z += (b.vz + p.speed * 0.32) * dt; const f = 1 - b.t / b.life; glows.add(b.x, b.y, b.z, b.size * (0.5 + f), b.col, f * 1.8); }
+  glows.end();
+  tail.uni.uA.value = 0.25 + p.light * 0.8; tail.update(p.x, p.y + 0.05, p.d - 1.2, p.d, cam.position);
+  sparkTail.update(sparkPos.x, sparkPos.y, p.d - sparkPos.z, p.d, cam.position); sparkTail.mesh.visible = !s.held && !holder;
+  const bank = crane.root.children[0].rotation.z; tips.forEach((t, i) => { const w = i ? 2.4 : -2.4; t.uni.uA.value = rush * 1.1; t.update(p.x + Math.cos(bank) * w, p.y + Math.sin(bank) * w + 0.3, p.d - 0.6, p.d, cam.position); });
+  for (const W of worlds) if (W === worlds[shown] || (morph > 0 && W === worlds[morphTo])) W.update(sim);
+
+  v3.set(p.x, p.y, 0).project(cam); centre.set(v3.x * 0.5 + 0.5, v3.y * 0.5 + 0.5);
+  if (morph > 0) { morph += dt / 2.1; if (morph >= 1) { morph = 0; shown = morphTo; } }
+  const m = morph * morph * (1.9 - 0.9 * morph), ink = morph > 0 ? shown + (morphTo - shown) * Math.min(1, m * 1.3) : shown;
+  painter.draw(worlds[shown], worlds[morph > 0 ? morphTo : shown], m, shared, cam, centre, ink, rush, hit);
+
+  body.classList.toggle('ink', ink > 0.5 && (playing || st === 'pause'));
+  if (playing) {
+    $('held').textContent = sim.heldTime.toFixed(1);
+    const left = Math.max(0, Math.ceil(RUN_TIME - sim.t)); $('clock').textContent = `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`;
+    const bar = $('light'); bar.firstElementChild.style.transform = `scaleX(${p.light.toFixed(3)})`; bar.classList.toggle('low', p.light < 0.25 || p.tired);
+    // Speed meter: gold when flying, blue with a boost, red when something slowed you.
+    const kmh = race && sim.t <= 0 ? 0 : p.speed * 3.6, g = $('gauge'); $('speed').firstElementChild.textContent = Math.round(kmh); $('arc').style.strokeDasharray = `${Math.min(100, kmh / 3.2).toFixed(1)} 200`;
+    g.classList.toggle('slow', p.stun > 0 || p.tired); g.classList.toggle('fast', kmh > 232 && p.stun <= 0);
+    for (const o of others.values()) { const z = -(o.d - p.d); const has = o === holder; if (o.fresh || z > 4 || z < (has ? -240 : -60)) { o.tag.textContent = ''; continue; } v3.set(bent(o.x, z), o.y + 1.7, z).project(cam); o.tag.textContent = has && z < -12 ? `${o.name} ${Math.round(-z)} m` : o.name; o.tag.className = has ? 'has' : ''; o.tag.style.transform = `translate(${((v3.x * 0.5 + 0.5) * innerWidth).toFixed(1)}px,${((0.5 - v3.y * 0.5) * innerHeight).toFixed(1)}px) translate(-50%,-100%)`; }
+    const tag = $('tag'), gap = s.d - p.d; v3.set(bent(s.x, sparkPos.z), s.y + 1.4, sparkPos.z).project(cam);
+    if (race && !s.held && gap < -6) { tag.textContent = `Spark ${Math.round(-gap)} m behind you. Let go to slow down`; tag.style.transform = `translate(${innerWidth / 2}px,${innerHeight * 0.2}px) translate(-50%,0)`; }
+    else if (!s.held && !holder && gap > 12) { tag.textContent = `${Math.round(gap)} m`; tag.style.transform = `translate(${((v3.x * 0.5 + 0.5) * innerWidth).toFixed(1)}px,${((0.5 - v3.y * 0.5) * innerHeight).toFixed(1)}px) translate(-50%,-120%)`; } else tag.textContent = '';
+  }
+}
+
+/* ---------------- main loop ---------------- */
+const STEP = 1 / 60; let last = 0, acc = 0, seen = [], tried = 0, settled = false;
+function tick(dt, now) {
+  const st = state();
+  if (st !== 'pause' || race) {
+    const playing = st === 'play' || (st === 'pause' && !!race), away = st === 'pause', clock = race ? online(dt) : 0; acc = Math.min(acc + dt, 0.1);
+    if (playing) { const d = keyDir(); if (d.x || d.y) { input.tx = Math.max(-FIELD.x, Math.min(FIELD.x, input.tx + d.x * 24 * dt)); input.ty = Math.max(FIELD.yMin, Math.min(FIELD.yMax, input.ty + d.y * 17 * dt)); } }
+    if (race) { // follow the shared clock so moving obstacles are in the same place for everyone
+      if (clock <= 0) acc = 0; else { acc = clock - sim.t; if (acc > 0.3) { sim.t = clock - STEP; acc = STEP; } }
+    }
+    while (acc >= STEP) {
+      acc -= STEP; const auto = !playing || away || params.has('auto'); const inp = auto ? autopilot(sim, brain) : input;
+      if (st === 'end') break;
+      sim.step(STEP, inp); if (playing) input.flick = null;
+      if (!playing && sim.over) { newRun(sim.seed + 1); break; }
+    }
+    if (race) touching(clock);
+    react(playing); if (playing && !params.has('auto')) coach();
+    if (sayT > 0) { sayT -= dt; if (sayT <= 0) nextSay(); }
+  }
+  draw(st === 'pause' && !race ? 0 : dt, now); sound.frame(sim.p.speed, shown, sim.s.held, st === 'play');
+}
+function loop(ms) {
+  requestAnimationFrame(loop); const now = ms / 1000, dt = Math.min(0.05, Math.max(0.001, now - last)), raw = now - last; last = now; tick(dt, now);
+  // If this device can't keep up, lower the resolution a step at a time. If a step doesn't help,
+  // something else is limiting the frame rate (such as battery saver), so put the quality back.
+  if (settled || raw > 0.2 || now < 3 || seen.push(raw) < 100) return;
+  const typical = seen.sort((x, y) => x - y)[50]; seen = [];
+  if (tried && typical > tried * 0.88) { scale = Math.min(1, scale / 0.8); settled = true; resize(); }
+  else if (typical > 0.021 && scale > 0.6) { tried = typical; scale *= 0.8; resize(); }
+  else tried = 0;
+}
+const NS = 'http://www.w3.org/2000/svg'; for (let i = 0; i <= 8; i++) { const a = Math.PI * (1 - i / 8), l = document.createElementNS(NS, 'line'); for (const [k, r] of [['1', 72], ['2', i % 4 ? 67 : 62]]) { l.setAttribute('x' + k, 100 + Math.cos(a) * r); l.setAttribute('y' + k, 98 - Math.sin(a) * r); } $('ticks').append(l); }
+newRun(7); resize();
+// Draw both worlds once behind the loading screen so the first world change doesn't stutter.
+painter.draw(worlds[0], worlds[1], 0.4, shared, cam, centre, 0, 0, 0); draw(0.016, 0);
+state('title');
+{ // Friend's Night opens rooms as ?room=CODE#name=Someone
+  const named = new URLSearchParams(location.hash.slice(1)).get('name'); $('name').value = (named || localStorage.getItem('spark-name') || '').slice(0, 14);
+  if (location.hash) history.replaceState(null, '', location.pathname + location.search);
+  const code = params.get('room'); if (code) { $('code').value = code.toUpperCase().slice(0, 8); if ($('name').value) $('joinform').requestSubmit(); else { $('note').textContent = 'Type your name, then press Join.'; $('name').focus(); } }
+}
+if (location.hostname === 'localhost') window.__spark = { get sim() { return sim; }, net, others, get snap() { return snap; }, get race() { return race; }, get room() { return room; }, tick, state, renderer, input, worlds, get scale() { return scale; }, get morph() { return morph; }, start };
+requestAnimationFrame((t) => { last = t / 1000; loop(t); });
