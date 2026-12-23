@@ -86,3 +86,4 @@ button:disabled{opacity:.5;cursor:default}
 .light-ui.ink .stat,.light-ui.ink #gauge,.light-ui.ink #board,.light-ui.ink #tag,.light-ui.ink #tags span,.light-ui.ink #say,.light-ui.ink #pop,.light-ui.ink #count{text-shadow:0 0 2px #f0e2c4}
 .light-ui.ink #tags{filter:none}.light-ui #board .has .dot{box-shadow:0 0 0 3px rgba(255,197,90,.75)}
 @media (max-width:430px){.mini{font-size:.88rem;padding:.75em .9em .6em}}.mini{white-space:nowrap}
+#tag,#tags span,#light i{will-change:transform}#tags,#tag,#gauge{contain:layout style}

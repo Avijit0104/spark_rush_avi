@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { U, HEAD, VERT, FRAG, mat } from './shaders.js';
 
 /* ---------------- the paper crane ---------------- */
@@ -10,8 +11,13 @@ const tri = (pts) => {
 };
 export function makeCrane(tint = '#ff5a3c', dye = 0) { // dye: how much of the whole crane takes the colour
   const root = new THREE.Group(), inner = new THREE.Group(); root.add(inner);
-  const uni = { uGlow: { value: 1 }, uTint: { value: new THREE.Color(tint) }, uHurt: { value: 0 }, uDye: { value: dye } };
-  const paper = mat({ loop: false, side: THREE.DoubleSide, uniforms: uni, attrs: '@float aTip;', vary: 'varying float vTip;', vert: 'vTip=aTip;',
+  const uni = { uGlow: { value: 1 }, uTint: { value: new THREE.Color(tint) }, uHurt: { value: 0 }, uDye: { value: dye }, uFlap: { value: new THREE.Vector3() } };
+  const paper = mat({ loop: false, side: THREE.DoubleSide, uniforms: uni, attrs: '@float aTip;@vec2 aWing;uniform vec3 uFlap;', vary: 'varying float vTip;',
+    // The whole crane is one mesh. Wings fold here: aWing is (side, 1 for the outer half), uFlap is (inner, outer, sweep).
+    vert: `vTip=aTip;if(aWing.x!=0.){vec3 w=transformed;float a,c,s;
+      if(aWing.y>.5){a=aWing.x*uFlap.y;c=cos(a);s=sin(a);w.xy=vec2(c*w.x-s*w.y,s*w.x+c*w.y);w.x+=aWing.x*1.15;}
+      a=aWing.x*uFlap.x;c=cos(a);s=sin(a);w.xy=vec2(c*w.x-s*w.y,s*w.x+c*w.y);
+      a=aWing.x*uFlap.z;c=cos(a);s=sin(a);w.xz=vec2(c*w.x+s*w.z,c*w.z-s*w.x);transformed=w+vec3(aWing.x*.12,.12,0.);}`,
     frag: `uniform float uGlow,uHurt,uDye;uniform vec3 uTint;void main(){
       vec3 n=normalize(cross(dFdx(vW),dFdy(vW)));vec3 V=normalize(cameraPosition-vW);if(dot(n,V)<0.)n=-n;
       float e=min(min(vUv2.x,vUv2.y),1.-vUv2.x-vUv2.y);float crease=smoothstep(.035,.0,e);
@@ -24,21 +30,19 @@ export function makeCrane(tint = '#ff5a3c', dye = 0) { // dye: how much of the w
       else{c=base*(.50+.52*l)+vec3(.55,.22,.04)*belly*.45;}
       c=mix(c,c*.45,crease*.55);c+=base*sparkLight(vW)*.35;c=mix(c,vec3(.9,.08,.04),uHurt*.6);
       gl_FragColor=vec4(c,1.);}` });
-  const part = (pts, tip) => { const g = tri(pts); g.setAttribute('aTip', new THREE.Float32BufferAttribute(pts.map((p, i) => (Array.isArray(tip) ? tip[i] : tip)), 1)); const m = new THREE.Mesh(g, paper); m.frustumCulled = false; return m; };
+  const parts = [], part = (pts, tip, wing = [0, 0]) => { const g = tri(pts); g.setAttribute('aTip', new THREE.Float32BufferAttribute(pts.map((p, i) => (Array.isArray(tip) ? tip[i] : tip)), 1)); g.setAttribute('aWing', new THREE.Float32BufferAttribute(pts.flatMap(() => wing), 2)); parts.push(g); };
   const N = [0, 0, -1], T = [0, 0.08, 1], B = [0, -0.42, 0.05], P = [0, 0.26, 0], L = [-0.36, 0, 0], R = [0.36, 0, 0];
-  inner.add(part([N, P, L, N, R, P, T, L, P, T, P, R, N, L, B, N, B, R, T, B, L, T, R, B], 0));
+  part([N, P, L, N, R, P, T, L, P, T, P, R, N, L, B, N, B, R, T, B, L, T, R, B], 0);
   const h1 = [0, 0.95, -1.62], hw = 0.1;
-  inner.add(part([[-hw * 1.6, 0.02, -0.72], [hw * 1.6, 0.02, -0.72], h1, [-hw * 1.6, 0.02, -0.72], h1, [0, -0.1, -1.02], [hw * 1.6, 0.02, -0.72], [0, -0.1, -1.02], h1], 0));
-  inner.add(part([h1, [-0.07, 0.78, -1.5], [0, 0.66, -2.12], h1, [0, 0.66, -2.12], [0.07, 0.78, -1.5]], 1));
-  inner.add(part([[-0.17, 0.05, 0.72], [0.17, 0.05, 0.72], [0, 0.95, 1.95], [0, -0.12, 0.95], [-0.17, 0.05, 0.72], [0, 0.95, 1.95], [0.17, 0.05, 0.72], [0, -0.12, 0.95], [0, 0.95, 1.95]], [0, 0, 1, 0, 0, 1, 0, 0, 1]));
-  const wings = [-1, 1].map((s) => {
-    const a = new THREE.Group(), b = new THREE.Group(); a.position.set(s * 0.12, 0.12, 0);
+  part([[-hw * 1.6, 0.02, -0.72], [hw * 1.6, 0.02, -0.72], h1, [-hw * 1.6, 0.02, -0.72], h1, [0, -0.1, -1.02], [hw * 1.6, 0.02, -0.72], [0, -0.1, -1.02], h1], 0);
+  part([h1, [-0.07, 0.78, -1.5], [0, 0.66, -2.12], h1, [0, 0.66, -2.12], [0.07, 0.78, -1.5]], 1);
+  part([[-0.17, 0.05, 0.72], [0.17, 0.05, 0.72], [0, 0.95, 1.95], [0, -0.12, 0.95], [-0.17, 0.05, 0.72], [0, 0.95, 1.95], [0.17, 0.05, 0.72], [0, -0.12, 0.95], [0, 0.95, 1.95]], [0, 0, 1, 0, 0, 1, 0, 0, 1]);
+  for (const s of [-1, 1]) {
     const A = [0, 0, -0.72], Bk = [0, 0, 0.62], Cf = [s * 1.15, 0, -0.5], D = [s * 1.15, 0, 0.72];
-    a.add(part([A, Bk, Cf, Bk, D, Cf], [0.15, 0.15, 0.35, 0.15, 0.35, 0.35]));
-    b.position.set(s * 1.15, 0, 0);
-    b.add(part([[0, 0, -0.5], [0, 0, 0.72], [s * 1.6, 0, 0.62]], [0.35, 0.35, 1.05]));
-    a.add(b); inner.add(a); return { a, b, s };
-  });
+    part([A, Bk, Cf, Bk, D, Cf], [0.15, 0.15, 0.35, 0.15, 0.35, 0.35], [s, 0]);
+    part([[0, 0, -0.5], [0, 0, 0.72], [s * 1.6, 0, 0.62]], [0.35, 0.35, 1.05], [s, 1]);
+  }
+  const whole = new THREE.Mesh(mergeGeometries(parts), paper); whole.frustumCulled = false; inner.add(whole);
   root.scale.setScalar(1.05);
   let ph = 0, amp = 0.3;
   return {
@@ -47,7 +51,7 @@ export function makeCrane(tint = '#ff5a3c', dye = 0) { // dye: how much of the w
       const want = p.stun > 0 ? 0.75 : p.hold ? 0.5 : 0.1; amp += (want - amp) * Math.min(1, dt * 5);
       ph += dt * (p.stun > 0 ? 24 : p.hold ? 11 : 3.2);
       const up = p.hold ? 0.12 : 0.24;
-      for (const w of wings) { w.a.rotation.z = w.s * (up + Math.sin(ph) * amp); w.b.rotation.z = w.s * (-0.18 + Math.sin(ph - 1.1) * amp * 0.9); w.a.rotation.y = w.s * (p.hold ? -0.16 : 0); }
+      uni.uFlap.value.set(up + Math.sin(ph) * amp, -0.18 + Math.sin(ph - 1.1) * amp * 0.9, p.hold ? -0.16 : 0);
       const spin = p.roll > 0 ? (1 - Math.pow(1 - (0.5 - p.roll) / 0.5, 2)) * Math.PI * 2 * (p.rollX > 0 ? -1 : 1) : 0;
       inner.rotation.set(-0.34 + Math.max(-0.6, Math.min(0.6, p.vy * 0.032)) + (p.stun > 0 ? Math.sin(ph) * 0.25 : 0), -p.vx * 0.014, -p.vx * 0.042 + spin + idle);
       root.visible = true;

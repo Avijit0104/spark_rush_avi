@@ -24,16 +24,17 @@ function firstGuess() {
   const name = ex ? gl.getParameter(ex.UNMASKED_RENDERER_WEBGL) : ''; gl?.getExtension('WEBGL_lose_context')?.loseContext();
   const old = /mali-(4|t|g31|g51|g52|g57)|adreno[^0-9]*[3-5]\d\d|adreno[^0-9]*6[01]\d|powervr|videocore/i.test(name), few = (navigator.deviceMemory || 8) <= 3;
   if (/swiftshader|llvmpipe|basic render/i.test(name) || (coarse && old && few)) return 'lowest';
-  if (coarse && (old || few || (navigator.deviceMemory || 8) <= 4)) return 'low';
-  return coarse || /intel(?!.*arc)|radeon(\(tm\))? (vega|graphics)/i.test(name) ? 'medium' : 'high';
+  // Phones start on Low unless the chip is a known strong one. Nobody misses a bit of detail, everybody notices lag.
+  if (coarse) return !old && !few && /adreno[^0-9]*(7[3-9]|8)\d|mali-g(7[1-9]\d|6[15]\d|9)|immortalis|xclipse|apple/i.test(name) ? 'medium' : 'low';
+  return /intel(?!.*arc)|radeon(\(tm\))? (vega|graphics)/i.test(name) ? 'medium' : 'high';
 }
 const params = new URLSearchParams(location.search);
 const store = { get(k) { try { return JSON.parse(localStorage.getItem(k)); } catch { return null; } }, set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch { /* private window */ } } };
 // "Auto" remembers what suited this device for two weeks, then checks again.
 let choice = Q[params.get('q')] ? params.get('q') : Q[store.get('spark-gfx')] ? store.get('spark-gfx') : 'auto';
-const known = store.get('spark-auto'), fits = known?.v === 1 && Q[known.tier] && Date.now() - known.at < 12096e5 ? known.tier : null;
+const known = store.get('spark-auto'), fits = known?.v === 2 && Q[known.tier] && Date.now() - known.at < 12096e5 ? known.tier : null;
 let tier = choice !== 'auto' ? choice : fits || (Q[params.get('guess')] ? params.get('guess') : firstGuess()), q;
-const state = (s) => { if (s !== undefined) body.dataset.state = s; return body.dataset.state; };
+const state = (s) => { if (s !== undefined) { body.dataset.state = s; if (s === 'end' || s === 'pause') showGfx(); } return body.dataset.state; };
 
 /* ---------------- set up ---------------- */
 let renderer;
@@ -47,7 +48,8 @@ let worlds = [], painter = null, scale = 1; const sound = new Sound();
 function build(name) {
   for (const W of worlds) { W.scene.remove(shared); W.scene.traverse((m) => { m.geometry?.dispose(); if (m.material) { m.material.uniforms?.tSign?.value?.dispose(); m.material.dispose(); } m.dispose?.(); }); }
   painter?.dispose(); tier = name; q = { ...Q[name] }; for (const k of ['dpr', 'msaa', 'refl']) if (params.has(k)) q[k] = +params.get(k);
-  setLook(q); worlds = [makeCity(q), makeInk(q)]; painter = new Painter(renderer, q); body.classList.toggle('light-ui', !!q.ssr);
+  setLook(q); worlds = [makeCity(q), makeInk(q)]; painter = new Painter(renderer, q);
+  for (const W of worlds) for (const m of W.scene.children) { m.updateMatrix(); m.matrixAutoUpdate = false; } body.classList.toggle('light-ui', !!q.ssr);
 }
 setLook(Q[tier]);
 const shared = new THREE.Group(), crane = makeCrane(), glows = makeGlows();
@@ -56,8 +58,9 @@ const tips = [-1, 1].map(() => makeRibbon(22, 0.07, '#8f7bff', '#2b3436'));
 shared.add(crane.root, glows.mesh, tail.mesh, sparkTail.mesh, ...tips.map((t) => t.mesh));
 build(tier);
 
+let vw = 1, vh = 1; // remembered, because asking the browser every frame forces it to redo the page layout
 function resize() {
-  const w = innerWidth, h = innerHeight, dpr = Math.min(devicePixelRatio || 1, q.dpr, Math.sqrt(q.mp * 1e6 / (w * h))) * scale;
+  const w = vw = innerWidth, h = vh = innerHeight, dpr = Math.min(devicePixelRatio || 1, q.dpr, Math.sqrt(q.mp * 1e6 / (w * h))) * scale;
   renderer.setPixelRatio(1); renderer.setSize(Math.round(w * dpr), Math.round(h * dpr), false);
   painter.resize(Math.round(w * dpr), Math.round(h * dpr)); cam.aspect = w / h;
 }
@@ -90,7 +93,7 @@ const person = (p, value) => { const li = el('li', p.id === net.id ? 'me' : ''),
 function clearOthers() { for (const o of others.values()) { shared.remove(o.crane.root, o.tail.mesh); o.crane.root.traverse((m) => m.geometry?.dispose()); o.crane.paper.dispose(); o.tail.mesh.geometry.dispose(); o.tail.mesh.material.dispose(); o.tag.remove(); } others.clear(); }
 function flyerFor(id) {
   let o = others.get(id); if (o) return o; const info = room.players.find((p) => p.id === id); if (!info) return null;
-  const c = COLORS[info.seat]; o = { name: info.name, crane: makeCrane(c, 0.5), tail: makeRibbon(30, 0.24, c, new THREE.Color(c).multiplyScalar(0.35)), tag: el('span', '', info.name), color: new THREE.Color(c), x: 0, y: 4, d: 0, fresh: true, met: 0, metT: 0, p: { vx: 0, vy: 0, light: 1, stun: 0, roll: 0, rollX: 0, hold: false } };
+  const c = COLORS[info.seat]; o = { name: info.name, crane: makeCrane(c, 0.5), tail: makeRibbon(q.ssr ? 16 : 30, 0.24, c, new THREE.Color(c).multiplyScalar(0.35)), tag: el('span', '', info.name), color: new THREE.Color(c), x: 0, y: 4, d: 0, fresh: true, met: 0, metT: 0, p: { vx: 0, vy: 0, light: 1, stun: 0, roll: 0, rollX: 0, hold: false } };
   o.tag.style.color = c; $('tags').append(o.tag); shared.add(o.crane.root, o.tail.mesh); others.set(id, o); return o;
 }
 function onNet(m) {
@@ -271,7 +274,7 @@ function coach() {
 /* ---------------- drawing one frame ---------------- */
 const v3 = new THREE.Vector3(), centre = new THREE.Vector2(0.5, 0.5), sparkPos = new THREE.Vector3();
 const bent = (x, z) => x + U.uBend.value * Math.min(z, 0) ** 2 * 0.00055;
-let gaugeAt = 0; const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
+let gaugeAt = 0, tagAt = 0; const move = (e, t) => { if (e.moved !== t) { e.moved = t; e.style.transform = t; } }; const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
 function draw(dt, now) {
   const p = sim.p, s = sim.s, st = state(), playing = st === 'play', tall = cam.aspect < 0.85, title = st === 'title' || st === 'load' || st === 'lobby', holder = race && snap ? others.get(snap.by) : null;
   U.uTime.value = now; U.uDist.value = p.d; U.uSpeed.value = p.speed;
@@ -302,12 +305,12 @@ function draw(dt, now) {
   glows.add(sparkPos.x, sparkPos.y, sparkPos.z, (s.held ? 1.7 : holder ? 2.6 : 3.4) * tw * (1 + Math.max(0, -sparkPos.z) * 0.024), GOLD, 2.1, 1);
   for (const row of sim.visibleRows(p.d - 4, p.d + 150)) for (const m of row.embers) if (!sim.taken.has(m.id)) glows.add(m.x, m.y + Math.sin(now * 2.4 + m.d) * 0.14, -(m.d - p.d), 0.78 + 0.1 * Math.sin(now * 6 + m.d), EMBER, 1.15);
   if (shown === 0 && morph === 0) glows.add(p.x, p.y - 0.1, 0.15, 1.5, CORAL, 0.05 + p.light * 0.24);
-  for (const o of others.values()) { const z = -(o.d - p.d); if (o.fresh || z > 9 || z < -260) { o.tail.mesh.visible = false; continue; } o.tail.mesh.visible = true; if (shown === 0 && morph === 0) glows.add(o.x, o.y - 0.1, z + 0.15, 1.6 + Math.max(0, -z) * 0.012, o.color, 0.12 + o.p.light * 0.3); o.tail.uni.uA.value = 0.3 + o.p.light * 0.7; o.tail.update(o.x, o.y + 0.05, o.d - 1.2, p.d, cam.position); }
+  for (const o of others.values()) { const z = -(o.d - p.d); if (o.fresh || z > 9 || z < (q.ssr ? -70 : -260)) { o.tail.mesh.visible = false; continue; } o.tail.mesh.visible = true; if (shown === 0 && morph === 0) glows.add(o.x, o.y - 0.1, z + 0.15, 1.6 + Math.max(0, -z) * 0.012, o.color, 0.12 + o.p.light * 0.3); o.tail.uni.uA.value = 0.3 + o.p.light * 0.7; o.tail.update(o.x, o.y + 0.05, o.d - 1.2, p.d, cam.position); }
   for (let i = bits.length - 1; i >= 0; i--) { const b = bits[i]; b.t += dt; if (b.t > b.life) { bits.splice(i, 1); continue; } b.x += b.vx * dt; b.y += b.vy * dt - dt * 2 * b.t; b.z += (b.vz + p.speed * 0.32) * dt; const f = 1 - b.t / b.life; glows.add(b.x, b.y, b.z, b.size * (0.5 + f), b.col, f * 1.8); }
   glows.end();
   tail.uni.uA.value = 0.25 + p.light * 0.8; tail.update(p.x, p.y + 0.05, p.d - 1.2, p.d, cam.position);
   sparkTail.update(sparkPos.x, sparkPos.y, p.d - sparkPos.z, p.d, cam.position); sparkTail.mesh.visible = !s.held && !holder;
-  const bank = crane.root.children[0].rotation.z; tips.forEach((t, i) => { const w = i ? 2.4 : -2.4; t.uni.uA.value = rush * 1.1; t.update(p.x + Math.cos(bank) * w, p.y + Math.sin(bank) * w + 0.3, p.d - 0.6, p.d, cam.position); });
+  const bank = crane.root.children[0].rotation.z; tips.forEach((t, i) => { t.mesh.visible = !q.ssr; if (q.ssr) return; const w = i ? 2.4 : -2.4; t.uni.uA.value = rush * 1.1; t.update(p.x + Math.cos(bank) * w, p.y + Math.sin(bank) * w + 0.3, p.d - 0.6, p.d, cam.position); });
   for (const W of worlds) if (W === worlds[shown] || (morph > 0 && W === worlds[morphTo])) { W.update(sim); W.arrange(p.d); }
 
   v3.set(p.x, p.y, 0).project(cam); centre.set(v3.x * 0.5 + 0.5, v3.y * 0.5 + 0.5);
@@ -317,16 +320,18 @@ function draw(dt, now) {
 
   body.classList.toggle('ink', ink > 0.5 && (playing || st === 'pause'));
   if (playing) {
-    put($('held'), sim.heldTime.toFixed(1));
+    put($('held'), sim.heldTime.toFixed(q.ssr && playing && race ? 0 : 1));
     const left = Math.max(0, Math.ceil(RUN_TIME - sim.t)); put($('clock'), `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
-    const bar = $('light'); bar.firstElementChild.style.transform = `scaleX(${p.light.toFixed(3)})`; bar.classList.toggle('low', p.light < 0.25 || p.tired);
+    const bar = $('light'); move(bar.firstElementChild, `scaleX(${q.ssr ? (Math.round(p.light * 40) / 40).toFixed(3) : p.light.toFixed(3)})`); bar.classList.toggle('low', p.light < 0.25 || p.tired);
     // Speed meter: gold when flying, blue with a boost, red when something slowed you.
-    const kmh = race && sim.t <= 0 ? 0 : p.speed * 3.6, g = $('gauge'); if (now - gaugeAt > (q.ssr ? 0.12 : 0.03) || now < gaugeAt) { gaugeAt = now; put($('speed').firstElementChild, String(Math.round(kmh))); $('arc').style.strokeDasharray = `${Math.min(100, kmh / 3.2).toFixed(1)} 200`; }
+    const kmh = race && sim.t <= 0 ? 0 : p.speed * 3.6, g = $('gauge'); if (now - gaugeAt > (q.ssr ? 0.2 : 0.03) || now < gaugeAt) { gaugeAt = now; put($('speed').firstElementChild, String(Math.round(kmh))); $('arc').style.strokeDasharray = `${Math.min(100, kmh / 3.2).toFixed(1)} 200`; }
     g.classList.toggle('slow', p.stun > 0 || p.tired); g.classList.toggle('fast', kmh > 232 && p.stun <= 0);
-    for (const o of others.values()) { const z = -(o.d - p.d); const has = o === holder; if (o.fresh || z > 4 || z < (has ? -240 : -60)) { put(o.tag, ''); continue; } v3.set(bent(o.x, z), o.y + 1.7, z).project(cam); put(o.tag, has && z < -12 ? `${o.name} ${Math.round(-z)} m` : o.name); o.tag.className = has ? 'has' : ''; o.tag.style.transform = `translate(${((v3.x * 0.5 + 0.5) * innerWidth).toFixed(1)}px,${((0.5 - v3.y * 0.5) * innerHeight).toFixed(1)}px) translate(-50%,-100%)`; }
+    // Weak devices get tags for the spark holder and the two nearest flyers only.
+    const gaps = q.ssr ? [...others.values()].map((o) => (o.fresh || o.d < p.d - 4 ? 999 : Math.abs(o.d - p.d))).sort((a, b) => a - b) : null, reach = gaps?.length > 2 ? Math.min(60, gaps[1]) : 60, slowText = !q.ssr || now - tagAt > 0.3 || now < tagAt; if (slowText) tagAt = now;
+    for (const o of others.values()) { const z = -(o.d - p.d); const has = o === holder; if (o.fresh || z > 4 || z < (has ? -240 : -reach)) { put(o.tag, ''); continue; } v3.set(bent(o.x, z), o.y + 1.7, z).project(cam); if (slowText || !o.tag.textContent) put(o.tag, has && z < -12 ? `${o.name} ${Math.round(-z)} m` : o.name); if ((o.tag.className === 'has') !== has) o.tag.className = has ? 'has' : ''; move(o.tag, `translate(${((v3.x * 0.5 + 0.5) * vw).toFixed(1)}px,${((0.5 - v3.y * 0.5) * vh).toFixed(1)}px) translate(-50%,-100%)`); }
     const tag = $('tag'), gap = s.d - p.d; v3.set(bent(s.x, sparkPos.z), s.y + 1.4, sparkPos.z).project(cam);
-    if (race && !s.held && gap < -6) { put(tag, `Spark ${Math.round(-gap)} m behind you. Let go to slow down`); tag.style.transform = `translate(${innerWidth / 2}px,${innerHeight * 0.2}px) translate(-50%,0)`; }
-    else if (!s.held && !holder && gap > 12) { put(tag, `${Math.round(gap)} m`); tag.style.transform = `translate(${((v3.x * 0.5 + 0.5) * innerWidth).toFixed(1)}px,${((0.5 - v3.y * 0.5) * innerHeight).toFixed(1)}px) translate(-50%,-120%)`; } else put(tag, '');
+    if (race && !s.held && gap < -6) { put(tag, `Spark ${Math.round(-gap)} m behind you. Let go to slow down`); move(tag, `translate(${vw / 2}px,${vh * 0.2}px) translate(-50%,0)`); }
+    else if (!s.held && !holder && gap > 12) { if (slowText || !tag.textContent) put(tag, `${Math.round(gap)} m`); move(tag, `translate(${((v3.x * 0.5 + 0.5) * vw).toFixed(1)}px,${((0.5 - v3.y * 0.5) * vh).toFixed(1)}px) translate(-50%,-120%)`); } else put(tag, '');
   }
 }
 
@@ -353,32 +358,36 @@ function tick(dt, now) {
   draw(st === 'pause' && !race ? 0 : dt, now); sound.frame(sim.p.speed, shown, sim.s.held, st === 'play');
 }
 function loop(ms) {
-  requestAnimationFrame(loop); const now = ms / 1000, dt = Math.min(0.05, Math.max(0.001, now - last)), raw = now - last; last = now; tick(dt, now);
+  requestAnimationFrame(loop); const now = ms / 1000; if (steady && now - last < 0.029) return; const dt = Math.min(0.05, Math.max(0.001, now - last)), raw = now - last; last = now; tick(dt, now);
   keepUp(raw);
 }
 /* ---------------- keeping it smooth ---------------- */
 // Slow frames first lower the resolution, which can happen at any moment. If that isn't enough the whole look
 // steps down a level, but only between races because rebuilding the worlds takes a moment.
-let laps = [], lapSum = 0, before = 0, fails = 0, settled = false, stepDown = false;
+let fps = 0, steady = false, laps = [], lapSum = 0, before = 0, fails = 0, settled = false, stepDown = false;
 const flying = () => state() === 'play' || !!race;
-function fresh() { laps = []; lapSum = before = fails = 0; settled = stepDown = false; }
+function fresh() { laps = []; lapSum = before = fails = 0; settled = stepDown = steady = false; }
 function keepUp(raw) {
-  if (stepDown && !flying()) { const next = TIERS[TIERS.indexOf(tier) + 1]; use(next); remember(); return; }
-  if (settled || stepDown || document.hidden || raw > 1.2) return;
+  if (stepDown && (!flying() || stepDown === 'now')) { const next = TIERS[TIERS.indexOf(tier) + 1]; use(next); remember(); return; }
+  if (stepDown || document.hidden || raw > 1.2) return;
   laps.push(raw); lapSum += raw; if (lapSum < 0.9 || (laps.length < 12 && lapSum < 2.5)) return;
   const usual = laps.sort((x, y) => x - y)[laps.length >> 1]; laps = []; lapSum = 0;
+  fps = Math.round(1 / usual);
+  if (settled) return;
   if (usual < 0.0215) { before = fails = 0; return; }
   if (before && usual > before * 0.9) fails++; else fails = 0;
   before = usual; const canDrop = choice === 'auto' && tier !== 'lowest';
   if (fails >= 2 || scale <= 0.6) {
     // Fewer pixels didn't help. About 30 a second is often a battery saver's limit, so give the sharpness back.
-    if (usual > 0.036 && canDrop) stepDown = true; else { settled = true; if (fails >= 2) { scale = usual > 0.036 ? 0.7 : 0.9; resize(); } }
+    const capped = usual > 0.032 && usual < 0.0345; steady = usual > 0.0255; // an even 30 a second feels better than an uneven 25 to 50
+    if (steady && !capped && canDrop) stepDown = usual > 0.045 && sim.t > 0 ? 'now' : true; // really bad: a short pause beats a slow race
+    else { settled = true; if (fails >= 2) { scale = usual > 0.036 ? 0.7 : 0.9; resize(); } }
     return;
   }
   scale = Math.max(0.6, scale * (usual > 0.036 ? 0.72 : 0.84)); resize();
 }
 function use(name) { build(name); scale = 1; resize(); fresh(); last = performance.now() / 1000; showGfx(); }
-const remember = () => { if (choice === 'auto') store.set('spark-auto', { v: 1, tier, at: Date.now() }); };
+const remember = () => { if (choice === 'auto') store.set('spark-auto', { v: 2, tier, at: Date.now() }); };
 // Time a few real frames of both worlds. Reading a pixel back makes the browser wait until the picture is really finished.
 function frameCost() {
   const gl = renderer.getContext(), px = new Uint8Array(4), was = shown; let worst = 0;
@@ -390,7 +399,7 @@ function frameCost() {
   shown = was; return worst;
 }
 const LABEL = { auto: 'Auto', high: 'High', medium: 'Medium', low: 'Low', lowest: 'Lowest' };
-function showGfx() { $('gfx').textContent = `Graphics: ${LABEL[choice]}${choice === 'auto' ? ` (${LABEL[tier]})` : ''}`; }
+function showGfx() { $('gfx').textContent = `Graphics: ${LABEL[tier]}${choice === 'auto' ? ' (auto)' : ''}${fps ? `, ${fps} fps` : ''}`; }
 $('gfx').onclick = () => { const all = ['auto', ...TIERS]; choice = all[(all.indexOf(choice) + 1) % all.length]; store.set('spark-gfx', choice); use(choice === 'auto' ? store.get('spark-auto')?.tier || firstGuess() : choice); };
 const NS = 'http://www.w3.org/2000/svg'; for (let i = 0; i <= 8; i++) { const a = Math.PI * (1 - i / 8), l = document.createElementNS(NS, 'line'); for (const [k, r] of [['1', 72], ['2', i % 4 ? 67 : 62]]) { l.setAttribute('x' + k, 100 + Math.cos(a) * r); l.setAttribute('y' + k, 98 - Math.sin(a) * r); } $('ticks').append(l); }
 newRun(7); resize();
@@ -398,7 +407,7 @@ newRun(7); resize();
 painter.draw(worlds[0], worlds[1], 0.4, shared, cam, centre, 0, 0, 0); draw(0.016, 0);
 if (choice === 'auto' && !fits) {
   // 13 ms leaves room for 60 pictures a second. Up to twice that can be fixed with resolution alone.
-  for (;;) { const ms = frameCost(); if (ms > 26 && tier !== 'lowest') { build(TIERS[TIERS.indexOf(tier) + 1]); resize(); continue; } if (ms > 13) { scale = Math.max(0.65, Math.sqrt(13 / ms)); resize(); } break; }
+  for (;;) { const ms = frameCost(); if (ms > (coarse ? 18 : 26) && tier !== 'lowest') { build(TIERS[TIERS.indexOf(tier) + 1]); resize(); continue; } const room = coarse ? 9 : 13; if (ms > room) { scale = Math.max(0.65, Math.sqrt(room / ms)); resize(); } break; }
   remember();
 }
 showGfx(); state('title');
@@ -407,5 +416,5 @@ showGfx(); state('title');
   if (location.hash) history.replaceState(null, '', location.pathname + location.search);
   const code = params.get('room'); if (code) { $('code').value = code.toUpperCase().slice(0, 8); if ($('name').value) $('joinform').requestSubmit(); else { $('note').textContent = 'Type your name, then press Join.'; $('name').focus(); } }
 }
-if (location.hostname === 'localhost') window.__spark = { get tier() { return tier; }, frameCost, settleWorld(w) { shown = morphTo = sim.world = w; morph = 0; }, get sim() { return sim; }, net, others, get snap() { return snap; }, get race() { return race; }, get room() { return room; }, tick, state, renderer, input, worlds, get scale() { return scale; }, turnWorld, get morph() { return morph; }, start };
+if (location.hostname === 'localhost') window.__spark = { get tier() { return tier; }, frameCost, settleWorld(w) { shown = morphTo = sim.world = w; morph = 0; }, get sim() { return sim; }, net, others, get snap() { return snap; }, get race() { return race; }, get room() { return room; }, tick, state, renderer, input, worlds, get scale() { return scale; }, get steady() { return steady; }, turnWorld, get morph() { return morph; }, start };
 requestAnimationFrame((t) => { last = t / 1000; loop(t); });
