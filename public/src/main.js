@@ -80,7 +80,7 @@ function say(text, secs = 2.6, now = true) { if (now) sayQ = []; sayQ.push([text
 function nextSay() { const n = sayQ.shift(); if (!n) { $('say').classList.remove('on'); sayT = 0; return; } $('say').textContent = n[0]; $('say').classList.add('on'); sayT = n[1]; }
 function pop(text) { const p = $('pop'); p.textContent = text; p.classList.remove('on'); void p.offsetWidth; p.classList.add('on'); }
 function burst(x, y, z, n, col, power) { for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, b = Math.random() * 2 - 1, s = power * (0.4 + Math.random()); bits.push({ x, y, z, vx: Math.cos(a) * s, vy: b * s, vz: Math.sin(a) * s, t: 0, life: 0.5 + Math.random() * 0.7, col, size: 0.12 + Math.random() * 0.22 }); } if (bits.length > 110) bits.splice(0, bits.length - 110); }
-const GOLD = new THREE.Color('#ffb547'), CORAL = new THREE.Color('#ff5a2e'), EMBER = new THREE.Color('#ff9a3c'), PALE = new THREE.Color('#ffe6b8');
+const GOLD = new THREE.Color('#ffb547'), CORAL = new THREE.Color('#ff5a2e'), PALE = new THREE.Color('#ffe6b8');
 
 /* ---------------- friends ---------------- */
 const COLORS = ['#ff5a3c', '#2ec4b6', '#ffb52e', '#a06bff', '#ff5fa2', '#57b8ff', '#8fd14f', '#f4efe6'];
@@ -247,7 +247,6 @@ const keyDir = () => { let x = 0, y = 0; for (const k of keys) { x += MOVE[k][0]
 function react(playing) {
   for (const e of sim.events.splice(0)) {
     const p = sim.p; if (playing) sound.fx(e.type);
-    if (e.type === 'ember') burst(p.x, p.y, -1, 3, EMBER, 4);
     if (e.type === 'near') { burst(p.x, p.y, 0, 9, PALE, 9); if (playing) pop('Close!'); }
     if (e.type === 'roll') { burst(p.x, p.y, 0, 7, PALE, 6); told.roll = true; }
     if (e.type === 'hit') { shake = 1; hit = 1; burst(p.x, p.y, -0.5, 26, CORAL, 14); navigator.vibrate?.(60); }
@@ -259,7 +258,6 @@ function react(playing) {
     if (e.type === 'drop') say('You dropped the spark!', 1.6);
     if (e.type === 'escape') say('It slipped away. Catch it again!', 1.9);
     if (e.type === 'slip') pop('Just missed!');
-    if (e.type === 'tired') { $('light').classList.remove('tired'); void $('light').offsetWidth; $('light').classList.add('tired'); say('Out of light! Let go to recharge.', 1.8); }
     if (race && e.type === 'hit' && snap?.by === net.id) net.say({ t: 'drop' });
     if (e.type === 'hit') pop('Slowed!');
     if (e.type === 'over') finish();
@@ -268,7 +266,6 @@ function react(playing) {
 function coach() {
   const p = sim.p; if (sayT > 0 || (race && sim.t < 0.1)) return;
   if (!told.hold) say(coarse ? 'Hold anywhere and drag to fly' : 'Hold the mouse and drag to fly', 0.6);
-  else if (!told.rest && p.light < 0.4) { told.rest = true; say('Let go to glide and recharge', 2.4); }
   else if (!told.roll && !told.rollHint && p.d > 200) { told.rollHint = true; say(coarse ? 'Flick to dodge' : 'Flick the mouse or press Space to dodge', 2.6); }
   else if (!told.chase && p.d > 420) { told.chase = true; say(race ? 'Flick into whoever has the spark to steal it' : 'Follow the spark ahead and touch it', 2.6); }
 }
@@ -301,11 +298,10 @@ function draw(dt, now) {
   cam.up.set(Math.sin(view.roll), Math.cos(view.roll), 0); cam.lookAt(lx, ly, -16 + e * 14.5);
   view.fov += ((tall ? 74 : 60) + rush * 13 - view.fov) * Math.min(1, dt * 4); cam.fov = view.fov; cam.updateProjectionMatrix(); cam.updateMatrixWorld();
 
-  // Glows, embers, ribbons.
+  // Glows and ribbons.
   glows.begin();
   const tw = 1 + 0.12 * Math.sin(now * 17);
   glows.add(sparkPos.x, sparkPos.y, sparkPos.z, (s.held ? 1.7 : holder ? 2.6 : 3.4) * tw * (1 + Math.max(0, -sparkPos.z) * 0.024), GOLD, 2.1, 1);
-  for (const row of sim.visibleRows(p.d - 4, p.d + 150)) for (const m of row.embers) if (!sim.taken.has(m.id)) glows.add(m.x, m.y + Math.sin(now * 2.4 + m.d) * 0.14, -(m.d - p.d), 0.78 + 0.1 * Math.sin(now * 6 + m.d), EMBER, 1.15);
   if (shown === 0 && morph === 0) glows.add(p.x, p.y - 0.1, 0.15, 1.5, CORAL, 0.05 + p.light * 0.24);
   for (const o of others.values()) { const z = -(o.d - p.d); if (o.fresh || z > 9 || z < (q.ssr ? -70 : -260)) { o.tail.mesh.visible = false; continue; } o.tail.mesh.visible = true; if (shown === 0 && morph === 0) glows.add(o.x, o.y - 0.1, z + 0.15, 1.6 + Math.max(0, -z) * 0.012, o.color, 0.12 + o.p.light * 0.3); o.tail.uni.uA.value = 0.3 + o.p.light * 0.7; o.tail.update(o.x, o.y + 0.05, o.d - 1.2, p.d, cam.position); }
   for (let i = bits.length - 1; i >= 0; i--) { const b = bits[i]; b.t += dt; if (b.t > b.life) { bits.splice(i, 1); continue; } b.x += b.vx * dt; b.y += b.vy * dt - dt * 2 * b.t; b.z += (b.vz + p.speed * 0.32) * dt; const f = 1 - b.t / b.life; glows.add(b.x, b.y, b.z, b.size * (0.5 + f), b.col, f * 1.8); }
@@ -324,10 +320,9 @@ function draw(dt, now) {
   if (playing) {
     put($('held'), sim.heldTime.toFixed(q.ssr && playing && race ? 0 : 1));
     const left = Math.max(0, Math.ceil(RUN_TIME - sim.t)); put($('clock'), `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
-    const bar = $('light'); move(bar.firstElementChild, `scaleX(${q.ssr ? (Math.round(p.light * 40) / 40).toFixed(3) : p.light.toFixed(3)})`); bar.classList.toggle('low', p.light < 0.25 || p.tired);
     // Speed meter: gold when flying, blue with a boost, red when something slowed you.
     const kmh = race && sim.t <= 0 ? 0 : p.speed * 3.6, g = $('gauge'); if (now - gaugeAt > (q.ssr ? 0.2 : 0.03) || now < gaugeAt) { gaugeAt = now; put($('speed').firstElementChild, String(Math.round(kmh))); $('arc').style.strokeDasharray = `${Math.min(100, kmh / 3.2).toFixed(1)} 200`; }
-    g.classList.toggle('slow', p.stun > 0 || p.tired); g.classList.toggle('fast', kmh > 232 && p.stun <= 0);
+    g.classList.toggle('slow', p.stun > 0); g.classList.toggle('fast', kmh > 232 && p.stun <= 0);
     // Weak devices get tags for the spark holder and the two nearest flyers only.
     const gaps = q.ssr ? [...others.values()].map((o) => (o.fresh || o.d < p.d - 4 ? 999 : Math.abs(o.d - p.d))).sort((a, b) => a - b) : null, reach = gaps?.length > 2 ? Math.min(60, gaps[1]) : 60, slowText = !q.ssr || now - tagAt > 0.3 || now < tagAt; if (slowText) tagAt = now;
     for (const o of others.values()) { const z = -(o.d - p.d); const has = o === holder; if (o.fresh || z > 4 || z < (has ? -240 : -reach)) { put(o.tag, ''); continue; } v3.set(bent(o.x, z), o.y + 1.7, z).project(cam); if (slowText || !o.tag.textContent) put(o.tag, has && z < -12 ? `${o.name} ${Math.round(-z)} m` : o.name); if ((o.tag.className === 'has') !== has) o.tag.className = has ? 'has' : ''; move(o.tag, `translate(${((v3.x * 0.5 + 0.5) * vw).toFixed(1)}px,${((0.5 - v3.y * 0.5) * vh).toFixed(1)}px) translate(-50%,-100%)`); }

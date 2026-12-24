@@ -1,8 +1,9 @@
 // Game rules only: no drawing, no DOM. The online version can run this same file on the server.
 export const FIELD = { x: 9.5, yMin: 1.1, yMax: 11.5 };
 export const RUN_TIME = 120;
-const GLIDE = 34, FLY = 62, TIRED = 24, STUNNED = 17;
-const ROW_START = 230, ROW_GAP = 56;
+const GLIDE = 34, FLY = 62, STUNNED = 17;
+// Obstacle rows: far apart at first, closer together the further (and so the faster) you fly.
+const ROW_START = 230, GAP_EASY = 56, GAP_BUSY = 38, BUSY_FROM = 600, BUSY_LEN = 4400;
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -15,15 +16,31 @@ export function rng(seed) {
 }
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
+const ROW_D = [ROW_START];
+// Where row i starts, and how much room it has before the next one.
+export function rowD(i) {
+  while (ROW_D.length <= i) { const last = ROW_D[ROW_D.length - 1]; ROW_D.push(last + rowGap(last)); }
+  return ROW_D[i];
+}
+export const rowGap = (d) => GAP_EASY + (GAP_BUSY - GAP_EASY) * clamp((d - BUSY_FROM) / BUSY_LEN, 0, 1);
+// The first row that starts at or after distance d.
+function rowAt(d) {
+  while (ROW_D[ROW_D.length - 1] < d) rowD(ROW_D.length);
+  let lo = 0, hi = ROW_D.length - 1;
+  while (lo < hi) { const m = (lo + hi) >> 1; if (ROW_D[m] < d) lo = m + 1; else hi = m; }
+  return lo;
+}
+
 // Every obstacle is a box: centre x,y, half sizes hw,hh,hd, optional sideways swing.
+// In busy stretches the rows sit closer, so each row is squeezed by the same amount to keep it dodgeable.
 export function makeRow(seed, i) {
   const r = rng(seed * 7919 + i * 104729);
-  const d = ROW_START + i * ROW_GAP;
-  const hard = Math.min(1, i / 40);
+  const d0 = rowD(i), z = rowGap(d0) / GAP_EASY, d = d0;
+  const hard = Math.min(1, (d - ROW_START) / 2240);
   const list = [];
-  const pillar = (x, dd = 0) => list.push({ type: 'pillar', x, y: 7, hw: 1.45, hh: 8, hd: 1.3, d: d + dd, amp: 0, rate: 0, ph: 0, v: r() });
+  const pillar = (x, dd = 0) => list.push({ type: 'pillar', x, y: 7, hw: 1.45, hh: 8, hd: 1.3, d: d + dd * z, amp: 0, rate: 0, ph: 0, v: r() });
   const bar = (y) => list.push({ type: 'bar', x: 0, y, hw: 16, hh: 0.75, hd: 1.0, d, amp: 0, rate: 0, ph: 0, v: r() });
-  const mover = (y, dd = 0) => list.push({ type: 'mover', x: (r() - 0.5) * 6, y, hw: 1.5, hh: 1.15, hd: 3.6, d: d + dd, amp: 3 + r() * 3, rate: 0.7 + hard * 0.6, ph: r() * 6.28, v: r() });
+  const mover = (y, dd = 0) => list.push({ type: 'mover', x: (r() - 0.5) * 6, y, hw: 1.5, hh: 1.15, hd: 3.6, d: d + dd * z, amp: 3 + r() * 3, rate: 0.7 + hard * 0.6, ph: r() * 6.28, v: r() });
   const k = i < 2 ? 0 : Math.floor(r() * 6);
   if (k === 0) { pillar((r() < 0.5 ? -1 : 1) * (2 + r() * 4)); }
   else if (k === 1) { const c = (r() - 0.5) * 9; pillar(c - 5.2); pillar(c + 5.2); }
@@ -31,13 +48,7 @@ export function makeRow(seed, i) {
   else if (k === 3) { mover(3 + r() * 2.5); if (hard > 0.15) mover(8 + r() * 2, 12); }
   else if (k === 4) { bar(5.4 + r()); pillar((r() - 0.5) * 12, 16); }
   else { pillar(-7 + r() * 3); pillar(4 + r() * 3, 14); mover(4 + r() * 4, 26); }
-  // A curved line of embers in the calm stretch before each row.
-  const embers = [];
-  const ex = (r() - 0.5) * 13, ey = 2.5 + r() * 7, sw = (r() - 0.5) * 7, sh = (r() - 0.5) * 4;
-  if (r() < 0.8) for (let n = 0; n < 5; n++) {
-    embers.push({ id: i * 8 + n, d: d - 36 + n * 4.5, x: clamp(ex + Math.sin(n * 0.7) * sw * 0.5, -9, 9), y: clamp(ey + Math.sin(n * 0.6) * sh, 1.6, 11) });
-  }
-  return { i, d, obstacles: list, embers };
+  return { i, d, obstacles: list };
 }
 
 export const obstacleX = (o, t) => o.x + (o.amp ? Math.sin(t * o.rate + o.ph) * o.amp : 0);
@@ -51,7 +62,7 @@ export class Course {
   }
   visibleRows(from, to) {
     if (this.empty) return []; // open sky behind the title screen
-    const a = Math.max(0, Math.floor((from - ROW_START - 40) / ROW_GAP)), b = Math.ceil((to - ROW_START + 40) / ROW_GAP), out = [];
+    const a = Math.max(0, rowAt(from - 40) - 1), b = rowAt(to + 40), out = [];
     for (let i = a; i <= b; i++) out.push(this.row(i));
     return out;
   }
@@ -59,7 +70,7 @@ export class Course {
 
 export const makeFlyer = (x = 0, y = 4) => ({
   d: 0, x, y, vx: 0, vy: 0, tx: x, ty: y, speed: GLIDE, light: 1, tired: false, stun: 0, safe: 0, roll: 0, rollCd: 0, rollX: 0, rollY: 0, hold: false,
-  near: 0, hits: 0, taken: new Set(), passed: new Set(),
+  near: 0, hits: 0, passed: new Set(),
 });
 
 // Touching anything slows you: obstacles, or other flyers. Returns false if you were protected.
@@ -71,17 +82,11 @@ export function slow(p, secs, pushX = 0, pushY = 0) {
 }
 
 // One flyer for one moment. input: { hold, tx, ty, flick: {x,y} | null }. mod scales speed (trails, catching up).
+// Flying never runs out: hold as long as you like. Only bumping into things slows you.
 export function fly(p, dt, input, course, t, emit, mod = 1) {
-  p.hold = input.hold && !p.tired && p.stun <= 0;
+  p.hold = input.hold && p.stun <= 0; p.light = 1; p.tired = false;
   if (input.hold || input.steer) { p.tx = clamp(input.tx, -FIELD.x, FIELD.x); p.ty = clamp(input.ty, FIELD.yMin, FIELD.yMax); }
-  if (p.hold) {
-    p.light -= dt * 0.135;
-    if (p.light <= 0) { p.light = 0; p.tired = true; emit('tired'); }
-  } else {
-    p.light = Math.min(1, p.light + dt * 0.3);
-    if (p.tired && p.light > 0.45) { p.tired = false; emit('ready'); }
-  }
-  const goal = p.stun > 0 ? STUNNED : (p.tired ? TIRED : p.hold ? FLY : GLIDE) * mod;
+  const goal = p.stun > 0 ? STUNNED : (p.hold ? FLY : GLIDE) * mod;
   p.speed += (goal - p.speed) * (1 - Math.exp(-dt * (goal > p.speed ? 2.6 : p.stun > 0 ? 9 : 3.4)));
   p.stun = Math.max(0, p.stun - dt); p.safe = Math.max(0, p.safe - dt); p.rollCd = Math.max(0, p.rollCd - dt);
 
@@ -105,17 +110,12 @@ export function fly(p, dt, input, course, t, emit, mod = 1) {
       const gx = Math.abs(obstacleX(o, t) - p.x) - o.hw - 0.75, gy = Math.abs(o.y - p.y) - o.hh - 0.32;
       const gap = Math.max(gx, gy);
       if (Math.abs(dd) < o.hd + 0.6 && gap < 0 && p.safe <= 0) {
-        slow(p, 1); p.light = Math.max(0.1, p.light - 0.2); p.hits++; p.passed.add(id); emit('hit');
+        slow(p, 1); p.hits++; p.passed.add(id); emit('hit');
       } else if (dd < -o.hd && !p.passed.has(id)) {
         p.passed.add(id);
-        if (gap >= 0 && gap < 1.25 && p.stun <= 0) { p.near++; p.light = Math.min(1, p.light + 0.16); emit('near'); }
+        if (gap >= 0 && gap < 1.25 && p.stun <= 0) { p.near++; emit('near'); }
       }
     });
-    for (const e of row.embers) {
-      if (!p.taken.has(e.id) && Math.abs(e.d - p.d) < 1.6 && Math.hypot(e.x - p.x, e.y - p.y) < 2) {
-        p.taken.add(e.id); p.light = Math.min(1, p.light + 0.05); emit('ember');
-      }
-    }
   }
 }
 
@@ -148,7 +148,7 @@ export class Sim {
     this.seed = seed; this.remote = remote; this.t = 0; this.course = new Course(seed); this.events = [];
     this.p = makeFlyer(); this.s = makeSpark(); this.world = 0; this.catches = 0; this.heldTime = 0; this.over = false; this.mod = 1;
   }
-  get taken() { return this.p.taken; } get near() { return this.p.near; } get hits() { return this.p.hits; }
+  get near() { return this.p.near; } get hits() { return this.p.hits; }
   set empty(v) { this.course.empty = v; }
   visibleRows(a, b) { return this.course.visibleRows(a, b); }
   emit(type, data) { this.events.push({ type, ...data }); }
@@ -174,16 +174,14 @@ export class Sim {
 // sim needs { p, s, t, visibleRows }; s.held means "this flyer holds it".
 export function autopilot(sim, mem) {
   const p = sim.p, s = sim.s;
-  mem.hold = p.light < 0.25 ? false : p.light > 0.7 ? true : mem.hold ?? true;
+  mem.hold = true;
   const near = s.d - p.d;
   const goal = s.held ? { x: Math.sin(sim.t * 0.5) * 5, y: 5 + Math.sin(sim.t * 0.7) * 2 } : near < 70 ? s : { x: 0, y: 5 };
-  let ember = null;
   const obs = [];
   for (const row of sim.visibleRows(p.d, p.d + 70)) {
     for (const o of row.obstacles) if (o.d + o.hd > p.d - 1 && o.d < p.d + 58) obs.push(o);
-    for (const e of row.embers) if (!ember && e.d > p.d + 3 && e.d < p.d + 45 && !p.taken.has(e.id)) ember = e;
   }
-  const aim = near < 30 && !s.held ? goal : ember || goal;
+  const aim = goal;
   let best = 1e9, bx = 0, by = 5;
   for (let x = -9; x <= 9; x += 1.5) for (let y = 1.6; y <= 11; y += 1.35) {
     let c = Math.hypot(x - aim.x, y - aim.y) + 0.35 * Math.hypot(x - p.x, y - p.y);
