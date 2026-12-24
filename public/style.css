@@ -64,7 +64,7 @@ button:disabled{opacity:.5;cursor:default}
 .online #board{display:block}.online .solo{display:none}
 #tags span{position:absolute;left:0;top:0;font-weight:700;font-size:.95rem;white-space:nowrap;text-shadow:0 1px 5px #100b2a,0 0 3px #100b2a}
 #table{list-style:none;padding:0;width:min(26rem,88vw);font-size:1.25rem;text-align:left}#table li{padding:.3rem .8rem;border-radius:10px}#table .me{background:rgba(255,197,90,.24)}#table .nm{flex:1}#table .v{font-weight:700;font-variant-numeric:tabular-nums}
-.online #end dl,.solo-run #table{display:none}
+
 #count{left:0;right:0;top:32%;text-align:center;font-weight:800;font-size:clamp(5rem,22vmin,11rem);line-height:1;text-shadow:0 4px 34px rgba(16,11,42,.9);opacity:0;pointer-events:none;position:fixed}#count.on{animation:count .95s var(--ease)}
 @keyframes count{0%{opacity:0;transform:scale(1.7)}25%{opacity:1;transform:none}75%{opacity:1}100%{opacity:0;transform:scale(.8)}}
 @media (max-width:600px){#credit{display:none}#gauge{width:9.4rem;margin-left:-4.7rem}#speed{top:1.8rem}#speed b{font-size:2.3rem}#board{font-size:.98rem}#board .nm{width:5.4rem}}
@@ -84,3 +84,14 @@ button:disabled{opacity:.5;cursor:default}
 .light-ui.ink #tags{filter:none}.light-ui #board .has .dot{box-shadow:0 0 0 3px rgba(255,197,90,.75)}
 @media (max-width:430px){.mini{font-size:.88rem;padding:.75em .9em .6em}}.mini{white-space:nowrap}
 #tag,#tags span{will-change:transform}#tags,#tag,#gauge{contain:layout style}
+/* ---- the race: mini map, gates, track sizes ---- */
+#map{position:absolute;left:calc(1rem + env(safe-area-inset-left));top:calc(.8rem + env(safe-area-inset-top));width:clamp(5.4rem,15vmin,7.6rem);height:auto;padding:.25rem;border-radius:14px;background:rgba(16,11,42,.24);overflow:visible}
+#map path{fill:none;stroke-linecap:round;stroke-linejoin:round}#map .road{stroke:rgba(255,243,220,.14);stroke-width:9}#map .line{stroke:rgba(255,243,220,.72);stroke-width:1.7}
+#map line{stroke-linecap:round}#map .gate{stroke:#7fe8ff;stroke-width:2.4}#map .fin{stroke:#ffc45a;stroke-width:3.4}#map .start{stroke:rgba(255,243,220,.6);stroke-width:1.6}
+#map circle{stroke:rgba(16,11,42,.85);stroke-width:1}#map circle.me{stroke:#fff;stroke-width:1.8}
+.ink #map{background:rgba(240,226,196,.3)}.ink #map .road{stroke:rgba(29,32,33,.1)}.ink #map .line{stroke:rgba(29,32,33,.72)}.ink #map .gate{stroke:#1b7f8c}.ink #map .fin{stroke:#d4491c}.ink #map .start{stroke:rgba(29,32,33,.5)}.ink #map circle.me{stroke:#1d2021}
+#flash{position:fixed;inset:0;pointer-events:none;opacity:0;background:radial-gradient(circle at 50% 50%,rgba(255,250,235,.08) 25%,rgba(255,250,235,.6))}#flash.on{animation:flash .5s ease-out}@keyframes flash{0%{opacity:1}100%{opacity:0}}
+@media (prefers-reduced-motion:reduce){#flash.on{animation-duration:.25s}}
+.sizes{display:flex;align-items:center;gap:.4rem}.sizes span{margin-right:.3rem;font-size:1rem;text-align:left}.set.sizes span{flex:1}
+.sizes button,.row.sizes button{flex:1 1 0;padding:.5em .5em .38em;font-size:1rem}.sizes button.on{background:var(--ember);color:#2a1022;box-shadow:none}.sizes button:disabled{opacity:.6}.sizes button.on:disabled{opacity:1}
+@media (max-height:560px){.sizes button,.row.sizes button{padding:.35em .45em .25em;font-size:.95rem}}

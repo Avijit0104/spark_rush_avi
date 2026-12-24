@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { Sim, autopilot, pull, slow, touchesSpark, RUN_TIME, FIELD } from './sim.js';
+import { Sim, autopilot, draft, slow, FIELD, TRACKS, trackOf, passed, ordinal } from './sim.js';
+import { makeMap } from './map.js';
 import { Net, newCode } from './net.js';
 import { U, setLook } from './shaders.js';
 import { makeCity, makeInk } from './worlds.js';
@@ -70,8 +71,11 @@ addEventListener('resize', resize);
 let sim, brain = {}, shown = 0, morph = 0, morphTo = 0, bits = [], shake = 0, hit = 0, rush = 0, view = { x: 0, y: 5, roll: 0, fov: 62, side: 1 };
 const input = { hold: false, tx: 0, ty: 4, flick: null };
 const told = {};
-function newRun(seed, remote = false) {
-  sim = new Sim(seed, remote); sim.empty = state() !== 'play'; brain = {}; shown = sim.world; morph = 0; bits = []; hit = shake = 0;
+const map = makeMap($('map'));
+let size = TRACKS[localStorage.getItem('spark-size')] ? localStorage.getItem('spark-size') : 'medium', myPlace = 0;
+function newRun(seed, remote = false, sz = 'medium', bots = 0) {
+  sim = new Sim(seed, remote, sz, bots); sim.empty = state() !== 'play'; brain = {}; shown = sim.world; morph = 0; bits = []; hit = shake = 0; myPlace = 0;
+  if (state() === 'play') map.build(seed, sim.tr);
   input.tx = 0; input.ty = 4; input.flick = null; input.hold = ptr !== null || keys.size > 0; [tail, sparkTail, ...tips].forEach((r) => r.clear());
 }
 
@@ -80,24 +84,27 @@ function say(text, secs = 2.6, now = true) { if (now) sayQ = []; sayQ.push([text
 function nextSay() { const n = sayQ.shift(); if (!n) { $('say').classList.remove('on'); sayT = 0; return; } $('say').textContent = n[0]; $('say').classList.add('on'); sayT = n[1]; }
 function pop(text) { const p = $('pop'); p.textContent = text; p.classList.remove('on'); void p.offsetWidth; p.classList.add('on'); }
 function burst(x, y, z, n, col, power) { for (let i = 0; i < n; i++) { const a = Math.random() * 6.28, b = Math.random() * 2 - 1, s = power * (0.4 + Math.random()); bits.push({ x, y, z, vx: Math.cos(a) * s, vy: b * s, vz: Math.sin(a) * s, t: 0, life: 0.5 + Math.random() * 0.7, col, size: 0.12 + Math.random() * 0.22 }); } if (bits.length > 110) bits.splice(0, bits.length - 110); }
-const GOLD = new THREE.Color('#ffb547'), CORAL = new THREE.Color('#ff5a2e'), PALE = new THREE.Color('#ffe6b8');
+const GOLD = new THREE.Color('#ffb547'), CORAL = new THREE.Color('#ff5a2e'), PALE = new THREE.Color('#ffe6b8'), GATE = new THREE.Color('#7fe8ff');
+const clockText = (t) => `${Math.floor(t / 60)}:${(t % 60).toFixed(1).padStart(4, '0')}`;
+function flash() { const f = $('flash'); f.classList.remove('on'); void f.offsetWidth; f.classList.add('on'); }
 
 /* ---------------- friends ---------------- */
 const COLORS = ['#ff5a3c', '#2ec4b6', '#ffb52e', '#a06bff', '#ff5fa2', '#57b8ff', '#8fd14f', '#f4efe6'];
 const others = new Map(); // id -> everything we draw for another flyer
 const SEND = 1 / 15; // seconds between position messages: a steady flow, so friends see you move evenly
-const net = new Net(onNet); let room = null, race = null, snap = null, sentAt = -9, claimAt = 0, trailing = false;
+const net = new Net(onNet); let room = null, race = null, snap = null, sentAt = -9, trailing = false;
 const me = () => room?.players.find((p) => p.id === net.id);
 const nameOf = (id) => id === net.id ? 'You' : room?.players.find((p) => p.id === id)?.name || 'Someone';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
 const person = (p, value) => { const li = el('li', p.id === net.id ? 'me' : ''), dot = el('i', 'dot'); dot.style.setProperty('--c', COLORS[p.seat]); li.append(dot, el('span', 'nm', p.name)); if (value !== undefined) li.append(el('span', 'v', value)); return li; };
 function clearOthers() { for (const o of others.values()) { shared.remove(o.crane.root, o.tail.mesh); o.crane.root.traverse((m) => m.geometry?.dispose()); o.crane.paper.dispose(); o.tail.mesh.geometry.dispose(); o.tail.mesh.material.dispose(); o.tag.remove(); } others.clear(); }
-function flyerFor(id) {
-  let o = others.get(id); if (o) return o; const info = room.players.find((p) => p.id === id); if (!info) return null;
-  const c = COLORS[info.seat]; o = { name: info.name, crane: makeCrane(c, 0.5), tail: makeRibbon(q.ssr ? 16 : 30, 0.24, c, new THREE.Color(c).multiplyScalar(0.35)), tag: el('span', '', info.name), color: new THREE.Color(c), x: 0, y: 4, d: 0, fresh: true, met: 0, metT: 0, p: { vx: 0, vy: 0, light: 1, stun: 0, roll: 0, rollX: 0, hold: false } };
+function flyerFor(id, given) {
+  let o = others.get(id); if (o) return o; const info = given || room.players.find((p) => p.id === id); if (!info) return null;
+  const c = COLORS[info.seat]; o = { name: info.name, seat: info.seat, done: 0, crane: makeCrane(c, 0.5), tail: makeRibbon(q.ssr ? 16 : 30, 0.24, c, new THREE.Color(c).multiplyScalar(0.35)), tag: el('span', '', info.name), color: new THREE.Color(c), x: 0, y: 4, d: 0, fresh: true, met: 0, metT: 0, p: { vx: 0, vy: 0, light: 1, stun: 0, roll: 0, rollX: 0, hold: false } };
   o.tag.style.color = c; $('tags').append(o.tag); shared.add(o.crane.root, o.tail.mesh); others.set(id, o); return o;
 }
 function onNet(m) {
+  if (m.t === 'you' && net.create) { net.say({ t: 'size', v: size }); return; } // a new room starts on the track size picked on the title screen
   if (m.t === 'no') {
     const why = { missing: "There's no room with that code.", full: 'That room is full.', taken: 'taken', idle: 'The room closed because nobody was playing.', lost: 'The connection was lost.', offline: "Can't reach the game server. Check your internet." }[m.why] || 'Could not join.';
     if (m.why === 'taken') return net.open(newCode(), myName(), true);
@@ -106,25 +113,25 @@ function onNet(m) {
   if (m.t === 'wait') { if (race) say('Reconnecting...', 1.5); else $('l-wait').textContent = 'Reconnecting...'; return; }
   if (m.t === 'lobby') { room = m; const mine = me(); if (mine) crane.uni.uTint.value.set(COLORS[mine.seat]); if (m.phase === 'lobby') { if (race && m.results) results(m.results); else if (state() !== 'end') { race = null; showLobby(); } } if (state() === 'end') endButtons(); if (state() === 'lobby') showLobby(); return; }
   if (m.t === 'go') {
-    race = { at: m.at, counted: 9 }; snap = null; clearOthers(); state('play'); body.classList.add('online'); body.classList.remove('solo-run'); newRun(m.seed, true); view.side = 0; trailing = false;
-    Object.assign(sim.p, { d: m.d, x: m.x, y: m.y, tx: m.x, ty: m.y }); input.tx = m.x; input.ty = m.y; sim.world = shown = m.world; sim.t = Math.max(0, (net.now() - m.at) / 1000); $('board').textContent = ''; say(sim.t > 0 ? 'Catch the spark!' : 'Hold the spark the longest', 2.6); return;
+    race = { at: m.at, counted: 9 }; snap = null; clearOthers(); state('play'); body.classList.add('online'); body.classList.remove('solo-run'); newRun(m.seed, true, m.size); view.side = 0; trailing = false;
+    Object.assign(sim.p, { d: m.d, x: m.x, y: m.y, tx: m.x, ty: m.y }); input.tx = m.x; input.ty = m.y; sim.gates = passed(sim.tr, m.d); sim.world = shown = sim.gates % 2; sim.done = m.done || 0;
+    sim.t = Math.max(0, (net.now() - m.at) / 1000); say(sim.t > 0 ? 'Race to the finish!' : `${sim.tr.name} track: ${sim.tr.cps} checkpoints to the finish`, 2.6); return;
   }
   if (!race) return;
   if (m.t === 'warp') { Object.assign(sim.p, { d: m.d, x: m.x, y: m.y, tx: m.x, ty: m.y, stun: 0, safe: 1.5 }); input.tx = m.x; input.ty = m.y; return; }
   if (m.t === 's') {
-    snap = m; snap.by = m.s[3]; const seen = new Set();
-    for (const a of m.p) { seen.add(a[0]); if (a[0] === net.id) { sim.heldTime = a[12]; continue; } const o = flyerFor(a[0]); if (!o) continue; o.at = m.k; o.g = { d: a[1], x: a[2], y: a[3], speed: a[6], age: a[14] || 0 }; Object.assign(o.p, { vx: a[4], vy: a[5], light: a[7], hold: !!(a[8] & 1), stun: a[9], rollX: a[11] }); if (a[10] > o.p.roll + 0.1 || !a[10]) o.p.roll = a[10]; }
+    snap = m; const seen = new Set();
+    for (const a of m.p) { seen.add(a[0]); if (a[0] === net.id) continue; const o = flyerFor(a[0]); if (!o) continue; o.at = m.k; o.done = a[12]; o.g = { d: a[1], x: a[2], y: a[3], speed: a[6], age: a[14] || 0 }; Object.assign(o.p, { vx: a[4], vy: a[5], light: a[7], hold: !!(a[8] & 1), stun: a[9], rollX: a[11] }); if (a[10] > o.p.roll + 0.1 || !a[10]) o.p.roll = a[10]; }
     for (const [id, o] of others) if (!seen.has(id)) { shared.remove(o.crane.root, o.tail.mesh); o.tag.remove(); others.delete(id); }
-    if (m.s[5] !== sim.world) turnWorld(m.s[5]); board(m); return;
+    return;
   }
   if (m.t === 'ev') {
     const mine = m.id === net.id, p = sim.p, at = others.get(m.id);
-    if (m.k === 'catch') {
-      if (m.world !== sim.world) turnWorld(m.world); if (snap) snap.by = m.id;
-      if (mine) { p.light = 1; p.tired = false; p.safe = Math.max(p.safe, 1.6); sim.catches++; sound.fx('catch'); burst(p.x, p.y, 0, 44, GOLD, 17); shake = 0.45; navigator.vibrate?.([20, 40, 30]); say(m.from ? `You stole it from ${nameOf(m.from)}!` : 'You have the spark!', 1.9); }
-      else { sound.fx('escape'); if (at) burst(at.x, at.y, -(at.d - p.d), 26, GOLD, 12); say(m.from === net.id ? `${nameOf(m.id)} stole your spark!` : `${nameOf(m.id)} has the spark`, 1.8); }
-    } else if (m.k === 'drop' || m.k === 'escape') say(mine ? (m.k === 'drop' ? 'You dropped the spark!' : 'It slipped away. Catch it again!') : 'The spark is free!', 1.6);
-    else if (m.k === 'bump') bumped(m);
+    if (m.k === 'finish') {
+      if (at) { at.done = m.time; burst(at.x, at.y, -(at.d - p.d), 26, GOLD, 12); }
+      if (mine) { myPlace = m.place; pop(ordinal(m.place)); say(m.place === 1 ? 'You won the race!' : `You finished ${ordinal(m.place)}. Waiting for the others`, 3); }
+      else say(`${nameOf(m.id)} finished ${ordinal(m.place)}`, 1.6);
+    } else if (m.k === 'bump') bumped(m);
   }
 }
 function turnWorld(w) { sim.world = w; if (morph > 0) shown = morphTo; morphTo = w; if (shown !== w) morph = 0.0001; }
@@ -135,22 +142,29 @@ function bumped(m) {
   if (hurt && slow(p, b && m.roll ? 1 : 0.55, (b ? m.dir : -m.dir) * 14)) { input.tx = p.tx; input.ty = p.ty; shake = 0.7; hit = 0.7; navigator.vibrate?.(50); }
   pop(b && m.roll ? `${nameOf(m.by)} hit you!` : m.roll ? 'Got them!' : 'Bump!');
 }
-function board(m) {
-  const list = room.players.map((p) => ({ ...p, held: m.p.find((a) => a[0] === p.id)?.[12] || 0 })).sort((a, b) => b.held - a.held || a.seat - b.seat), b = $('board'), sig = list.map((p) => p.id + ':' + Math.floor(p.held)).join() + snap.by;
-  if (b.dataset.sig === sig) return; b.dataset.sig = sig; b.replaceChildren(...list.map((p) => { const li = person(p, Math.floor(p.held) + 's'); if (p.id === snap.by) li.classList.add('has'); return li; }));
-}
 const inviteUrl = () => `${location.origin}${location.pathname}?room=${net.code}`;
 function showLobby() {
   if (state() !== 'lobby') { state('lobby'); body.classList.remove('online', 'solo-run', 'ink'); clearOthers(); newRun(7); $('invite').textContent = navigator.share && coarse ? 'Invite friends' : 'Copy invite link'; }
   $('l-code').textContent = net.code; const host = room.host === net.id, n = room.players.length;
   $('l-players').replaceChildren(...room.players.map((p) => { const li = person(p); if (p.id === room.host) li.append(el('span', 'sub', 'host')); else if (p.bot) li.append(el('span', 'sub', 'bot')); return li; }));
+  for (const b of $('l-size').querySelectorAll('button')) { b.classList.toggle('on', b.dataset.size === room.size); b.disabled = !host; }
   $('l-host').hidden = !host; $('l-start').hidden = !host; $('l-start').disabled = n < 2; $('l-bots').textContent = room.players.filter((p) => p.bot).length; $('l-open').checked = room.open; $('less').disabled = !room.players.some((p) => p.bot); $('more').disabled = n >= 8;
-  $('l-wait').textContent = !host ? `Waiting for ${nameOf(room.host)} to start` : n < 2 ? 'Invite a friend or add a bot' : `${n} of 8 seats filled`;
+  $('l-wait').textContent = !host ? `Waiting for ${nameOf(room.host)} to start the ${trackOf(room.size).name.toLowerCase()} track` : n < 2 ? 'Invite a friend or add a bot' : `${n} of 8 seats filled`;
 }
 function results(list) {
   room.results = null; race = null; state('end'); input.hold = false; $('say').classList.remove('on'); sayQ = []; sayT = 0; clearOthers();
-  const w = list[0], tie = w.held < 0.05; $('e-lead').textContent = tie ? 'Nobody caught it this time' : w.id === net.id ? 'Your light burned longest!' : `${w.name} kept the light`;
-  $('r-held').textContent = w.held.toFixed(1); $('table').replaceChildren(...list.map((p) => person(p, p.held.toFixed(1) + 's'))); endButtons();
+  const mine = list.find((p) => p.id === net.id) || list[0];
+  showEnd(list, mine, sim.near, sim.tr, sizeName(room.size)); endButtons();
+}
+const sizeName = (sz) => sz || 'medium';
+// The end screen, the same for solo and online. list: [{ id, name, seat, place, time, left }]
+function showEnd(list, mine, near, tr, sz) {
+  const w = list[0], key = `spark-best-${sz}`, old = +localStorage.getItem(key) || 0, best = mine.time && (!old || mine.time < old) ? mine.time : old;
+  if (best) localStorage.setItem(key, best.toFixed(1));
+  $('e-lead').textContent = mine.place === 1 && mine.time ? 'You won the race!' : mine.time ? 'You finished' : w.time ? `${w.id === net.id ? 'You' : w.name} won. You came` : 'Nobody reached the finish. You came';
+  $('r-place').textContent = ordinal(mine.place); $('r-time').textContent = mine.time ? clockText(mine.time) : `${mine.left} m to go`;
+  $('r-near').textContent = near; $('r-best').textContent = best ? clockText(best) : '-';
+  $('table').replaceChildren(...list.map((p) => person({ ...p, id: p.id === 0 ? net.id || 0 : p.id }, `${ordinal(p.place)}  ${p.time ? clockText(p.time) : p.left + ' m to go'}`)));
 }
 function endButtons() { const host = room?.host === net.id; $('again').textContent = host ? 'Race again' : 'Back to the room'; $('home').textContent = 'Leave room'; }
 const myName = () => { const n = $('name').value.trim(); if (n) localStorage.setItem('spark-name', n); return n; };
@@ -163,7 +177,10 @@ $('host').onclick = () => enter(newCode(), true);
 $('joinform').onsubmit = (e) => { e.preventDefault(); let c = $('code').value.trim(); try { c = new URL(c).searchParams.get('room') || c; } catch { /* a plain code */ } c = c.toUpperCase(); if (!/^[A-Z0-9]{4,8}$/.test(c)) { $('note').textContent = 'Type the 4-letter room code.'; $('code').focus(); return; } enter(c, false); };
 $('invite').onclick = async () => { const url = inviteUrl(); try { if (navigator.share && coarse) await navigator.share({ title: 'Spark Rush', text: `Join my Spark Rush room: ${net.code}`, url }); else { await navigator.clipboard.writeText(url); $('invite').textContent = 'Link copied'; setTimeout(() => { $('invite').textContent = 'Copy invite link'; }, 1600); } } catch (e) { if (e.name !== 'AbortError') $('invite').textContent = url; } };
 const bots = (d) => net.say({ t: 'bots', n: room.players.filter((p) => p.bot).length + d }); $('less').onclick = () => bots(-1); $('more').onclick = () => bots(1);
-$('l-open').onchange = (e) => net.say({ t: 'open', v: e.target.checked }); $('l-start').onclick = () => { sound.start(); net.say({ t: 'start' }); };
+$('l-open').onchange = (e) => net.say({ t: 'open', v: e.target.checked });
+for (const b of $('l-size').querySelectorAll('button')) b.onclick = () => net.say({ t: 'size', v: b.dataset.size });
+function pickSize(sz) { size = sz; localStorage.setItem('spark-size', sz); for (const b of $('t-size').querySelectorAll('button')) b.classList.toggle('on', b.dataset.size === sz); }
+for (const b of $('t-size').querySelectorAll('button')) b.onclick = () => pickSize(b.dataset.size); pickSize(size); $('l-start').onclick = () => { sound.start(); net.say({ t: 'start' }); };
 $('l-leave').onclick = $('home').onclick = $('quit').onclick = () => { sound.start(); goHome(); };
 
 // Everything an online race needs each moment, on top of the normal flying rules.
@@ -173,16 +190,11 @@ function online(dt) {
   const lag = snap ? Math.max(0, Math.min(0.6, k - snap.k)) : 0, e = 1 - Math.exp(-dt * 12);
   for (const o of others.values()) { if (!o.g) continue; const td = o.g.d + (k > 0 ? o.g.speed * lag : 0), ahead = Math.min(lag + o.g.age, 0.15), tx = o.g.x + o.p.vx * ahead, ty = o.g.y + o.p.vy * ahead;
     if (o.fresh || Math.abs(td - o.d) > 60) { o.d = td; o.x = tx; o.y = ty; o.fresh = false; o.tail.clear(); } else { o.d += (k > 0 ? o.g.speed * dt : 0); o.d += (td - o.d) * e * 0.6; o.x += (tx - o.x) * e; o.y += (ty - o.y) * e; } o.p.roll = Math.max(0, o.p.roll - dt); }
-  const s = sim.s;
-  if (snap) { const [sd, sx, sy, , calmFor] = snap.s, holder = others.get(snap.by); s.held = snap.by === net.id; s.calm = Math.max(0, calmFor - lag);
-    if (s.held) { s.d = p.d; s.x = p.x; s.y = p.y; } else if (holder) { s.d = holder.d; s.x = holder.x; s.y = holder.y; }
-    else { const td = sd + (calmFor > 0 ? 95 : 49) * lag; if (Math.abs(td - s.d) > 40) s.d = td; else { s.d += (calmFor > 0 ? 95 : 49) * dt; s.d += (td - s.d) * e; } s.x += (sx - s.x) * e; s.y += (sy - s.y) * e; }
-    const r = pull(p, s.d, others.values(), s.held); sim.mod = r.mod; if (r.trail && !trailing && !told.trail) { told.trail = true; say('Riding a trail makes you faster!', 1.8); } trailing = r.trail; }
+  if (snap) { const r = draft(p, [...others.values()].filter((o) => !o.fresh)); sim.mod = r.mod; if (r.trail && !trailing && !told.trail) { told.trail = true; say('Riding a trail makes you faster!', 1.8); } trailing = r.trail; }
   return k;
 }
 function touching(k) {
-  const p = sim.p, s = sim.s; if (!snap || k < 0) return;
-  if (!snap.by && touchesSpark(s, p) && k > claimAt) { claimAt = k + 0.25; net.say({ t: 'claim' }); }
+  const p = sim.p; if (!snap || k < 0) return;
   for (const [id, o] of others) { if (o.fresh || Math.abs(o.d - p.d) > 2.6 || Math.hypot(o.x - p.x, o.y - p.y) > 2.2) continue;
     if (p.roll > 0) { if (o.met > sim.t) continue; o.met = sim.t + 0.3; net.say({ t: 'bump', to: id }); } else if (p.safe <= 0 && o.p.roll <= 0 && o.metT < sim.t) { o.metT = sim.t + 0.6; net.say({ t: 'touch', to: id }); } }
   if (k < sentAt - 0.2 || k > sentAt + 0.3) sentAt = k - SEND; // first message, or the clock moved
@@ -192,13 +204,14 @@ function count(n) { const c = $('count'); c.textContent = n; c.classList.remove(
 
 function start() {
   if (race || (room && state() === 'end')) { if (room.host === net.id && room.players.length > 1) net.say({ t: 'start' }); else { state('x'); showLobby(); } return; }
-  sound.start(); body.classList.remove('online'); body.classList.add('solo-run'); $('note').textContent = ''; myName(); $('home').textContent = 'Main menu'; $('e-lead').textContent = 'You carried the light for'; state('play'); newRun((Math.random() * 1e9) | 0); for (const k in told) delete told[k]; view.side = 1;
-  say('Every world once had its own light.', 2.4); say('Now one spark is left, and it never stays still.', 2.7, false);
+  sound.start(); body.classList.remove('online'); body.classList.add('solo-run'); $('note').textContent = ''; myName(); $('home').textContent = 'Main menu'; $('again').textContent = 'Race again';
+  state('play'); clearOthers(); newRun((Math.random() * 1e9) | 0, false, size, 3); for (const b of sim.bots) flyerFor(b.id, b).fresh = false; for (const k in told) delete told[k]; view.side = 1;
+  crane.uni.uTint.value.set(COLORS[0]); say(`${sim.tr.name} track: ${sim.tr.cps} checkpoints to the finish`, 2.6); say('Each checkpoint takes you to another world.', 2.6, false);
 }
 function finish() {
   state('end'); input.hold = false; say('', 0); $('say').classList.remove('on');
-  const h = sim.heldTime, best = Math.max(h, +localStorage.getItem('spark-best') || 0); localStorage.setItem('spark-best', best.toFixed(1));
-  $('r-held').textContent = h.toFixed(1); $('r-catch').textContent = sim.catches; $('r-near').textContent = sim.near; $('r-best').textContent = best.toFixed(1) + 's';
+  const list = sim.standings().map((r, i) => ({ id: r.id, name: r.name, seat: r.seat, place: i + 1, time: r.done ? Math.round(r.done * 10) / 10 : 0, left: r.done ? 0 : Math.max(0, Math.round(sim.tr.len - r.p.d)) }));
+  showEnd(list, list.find((r) => r.id === 0), sim.near, sim.tr, size); clearOthers();
   $('again').focus({ preventScroll: true });
 }
 $('go').onclick = $('again').onclick = start;
@@ -250,14 +263,13 @@ function react(playing) {
     if (e.type === 'near') { burst(p.x, p.y, 0, 9, PALE, 9); if (playing) pop('Close!'); }
     if (e.type === 'roll') { burst(p.x, p.y, 0, 7, PALE, 6); told.roll = true; }
     if (e.type === 'hit') { shake = 1; hit = 1; burst(p.x, p.y, -0.5, 26, CORAL, 14); navigator.vibrate?.(60); }
-    if (e.type === 'catch') {
-      if (morph > 0) shown = morphTo; morphTo = e.world; morph = 0.0001; shake = 0.45; burst(p.x, p.y, 0, 44, GOLD, 17); navigator.vibrate?.([20, 40, 30]);
-      if (playing) say(sim.catches === 1 ? 'It remembers another world.' : ['Hold on to it!', 'The world turns again.', 'Keep it burning!'][sim.catches % 3], 2.2);
+    if (e.type === 'checkpoint') {
+      turnWorld(e.world); if (!playing) continue; shake = 0.45; burst(p.x, p.y, 0, 44, GATE, 17); navigator.vibrate?.([20, 40, 30]); flash(); sound.fx('catch');
+      pop(ordinal(placeNow().place)); say(`Checkpoint ${e.n} of ${sim.tr.cps}`, 1.8);
     }
     if (!playing) continue;
-    if (e.type === 'drop') say('You dropped the spark!', 1.6);
-    if (e.type === 'escape') say('It slipped away. Catch it again!', 1.9);
-    if (e.type === 'slip') pop('Just missed!');
+    if (e.type === 'cross') { flash(); burst(p.x, p.y, 0, 60, GOLD, 20); sound.fx('ready'); navigator.vibrate?.([30, 50, 30, 50, 60]); if (!race) { myPlace = e.place; pop(ordinal(e.place)); say(e.place === 1 ? 'You won the race!' : `You finished ${ordinal(e.place)}!`, 2.5); } else if (!myPlace) say('Finished!', 1.6); }
+    if (e.type === 'botDone' && !sim.done) say(`${e.name} finished ${ordinal(e.place)}`, 1.5);
     if (race && e.type === 'hit' && snap?.by === net.id) net.say({ t: 'drop' });
     if (e.type === 'hit') pop('Slowed!');
     if (e.type === 'over') finish();
@@ -267,25 +279,35 @@ function coach() {
   const p = sim.p; if (sayT > 0 || (race && sim.t < 0.1)) return;
   if (!told.hold) say(coarse ? 'Hold anywhere and drag to fly' : 'Hold the mouse and drag to fly', 0.6);
   else if (!told.roll && !told.rollHint && p.d > 200) { told.rollHint = true; say(coarse ? 'Flick to dodge' : 'Flick the mouse or press Space to dodge', 2.6); }
-  else if (!told.chase && p.d > 420) { told.chase = true; say(race ? 'Flick into whoever has the spark to steal it' : 'Follow the spark ahead and touch it', 2.6); }
+  else if (!told.chase && p.d > 420) { told.chase = true; say('Fly through the glowing gates. First to the finish wins', 2.6); }
+}
+
+/* ---------------- who is where ---------------- */
+// Everyone in race order: finished first (earliest first), then whoever is furthest along.
+function placeNow() {
+  const list = [{ key: 'me', seat: race ? me()?.seat ?? 0 : 0, d: sim.p.d, done: sim.done, me: true }];
+  if (race) { for (const [id, o] of others) if (!o.fresh) list.push({ key: id, seat: o.seat, d: o.d, done: o.done || 0, o }); }
+  else for (const b of sim.bots) list.push({ key: b.id, seat: b.seat, d: b.p.d, done: b.done, o: others.get(b.id) });
+  list.sort((a, b) => (a.done && b.done ? a.done - b.done : a.done ? -1 : b.done ? 1 : b.d - a.d));
+  const i = list.findIndex((f) => f.me); return { place: race && myPlace ? myPlace : i + 1, total: list.length, list };
 }
 
 /* ---------------- drawing one frame ---------------- */
 const v3 = new THREE.Vector3(), centre = new THREE.Vector2(0.5, 0.5), sparkPos = new THREE.Vector3();
 const bent = (x, z) => x + U.uBend.value * Math.min(z, 0) ** 2 * 0.00055;
-let gaugeAt = 0, tagAt = 0; const move = (e, t) => { if (e.moved !== t) { e.moved = t; e.style.transform = t; } }; const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
+let gaugeAt = 0, tagAt = 0, mapAt = 0; const move = (e, t) => { if (e.moved !== t) { e.moved = t; e.style.transform = t; } }; const put = (e, text) => { if (e.textContent !== text) e.textContent = text; };
 function draw(dt, now) {
-  const p = sim.p, s = sim.s, st = state(), playing = st === 'play', tall = cam.aspect < 0.85, title = st === 'title' || st === 'load' || st === 'lobby', holder = race && snap ? others.get(snap.by) : null;
+  const p = sim.p, st = state(), playing = st === 'play', tall = cam.aspect < 0.85, title = st === 'title' || st === 'load' || st === 'lobby', standing = playing ? placeNow() : null;
   U.uTime.value = now; U.uDist.value = p.d; U.uSpeed.value = p.speed;
   U.uBend.value = Math.sin(p.d * 0.0021) * 0.75 + Math.sin(p.d * 0.0008 + 2) * 0.5;
   const sp = Math.max(0, (p.speed - 38) / 24); rush += ((calm ? 0 : Math.min(1.2, sp)) - rush) * Math.min(1, dt * 4);
   shake = Math.max(0, shake - dt * 1.7); hit = Math.max(0, hit - dt * 2);
 
   crane.root.position.set(p.x, p.y, 0); crane.pose(p, dt);
+  if (!race) for (const b of sim.bots) { const o = others.get(b.id); if (o) { o.x = b.p.x; o.y = b.p.y; o.d = b.p.d; o.p = b.p; } }
   for (const o of others.values()) { o.crane.root.visible = !o.fresh; if (o.fresh) continue; const z = -(o.d - p.d); o.crane.root.position.set(o.x, o.y, z); o.crane.pose(o.p, dt); o.crane.root.visible = z < 12 && z > -260; }
-  if (s.held || holder) { const a = now * 4.2, r = 1.9, h = holder || { x: p.x, y: p.y, d: p.d }; sparkPos.set(h.x + Math.cos(a) * r, h.y + 0.75 + Math.sin(a * 0.7) * 0.6, -(h.d - p.d) + Math.sin(a) * r); }
-  else sparkPos.set(s.x, s.y, -(s.d - p.d));
-  U.uSpark.value.set(bent(sparkPos.x, sparkPos.z), sparkPos.y, sparkPos.z); U.uSparkI.value = (s.held || holder ? 1.3 : 2.4) * (1 + 0.15 * Math.sin(now * 13));
+  // The warm light that lights up the world around you now travels with your own crane.
+  sparkPos.set(p.x, p.y + 0.75, -1.5); U.uSpark.value.set(sparkPos.x, sparkPos.y, sparkPos.z); U.uSparkI.value = 1.3 * (1 + 0.08 * Math.sin(now * 13));
 
   // Camera: behind the crane in play, drifting round to the side on the title screen.
   const want = title ? 1 : 0; view.side += (want - view.side) * Math.min(1, dt * 1.6);
@@ -301,13 +323,19 @@ function draw(dt, now) {
   // Glows and ribbons.
   glows.begin();
   const tw = 1 + 0.12 * Math.sin(now * 17);
-  glows.add(sparkPos.x, sparkPos.y, sparkPos.z, (s.held ? 1.7 : holder ? 2.6 : 3.4) * tw * (1 + Math.max(0, -sparkPos.z) * 0.024), GOLD, 2.1, 1);
+  // Gates: a frame of lights at each checkpoint, gold at the finish.
+  if (!sim.course.empty) sim.course.gates.forEach((gd, gi) => {
+    const z = -(gd - p.d); if (z > 6 || z < -320) return; const fin = gi === sim.course.gates.length - 1, col = fin ? GOLD : GATE, sz = (fin ? 0.95 : 0.7) * tw + Math.max(0, -z) * 0.006, k = gd <= p.d ? 0.5 : fin ? 2 : 1.5;
+    const X = FIELD.x + 0.9, Y0 = 0.5, Y1 = FIELD.yMax + 0.8;
+    for (let i = 0; i <= 8; i++) { const x = -X + 2 * X * i / 8; glows.add(x, Y1, z, sz, col, k, i % 2); if (fin || i % 2 === 0) glows.add(x, Y0, z, sz * 0.8, col, k * 0.8); }
+    for (let i = 1; i < 5; i++) { const y = Y0 + (Y1 - Y0) * i / 5; glows.add(-X, y, z, sz, col, k); glows.add(X, y, z, sz, col, k); }
+  });
   if (shown === 0 && morph === 0) glows.add(p.x, p.y - 0.1, 0.15, 1.5, CORAL, 0.05 + p.light * 0.24);
   for (const o of others.values()) { const z = -(o.d - p.d); if (o.fresh || z > 9 || z < (q.ssr ? -70 : -260)) { o.tail.mesh.visible = false; continue; } o.tail.mesh.visible = true; if (shown === 0 && morph === 0) glows.add(o.x, o.y - 0.1, z + 0.15, 1.6 + Math.max(0, -z) * 0.012, o.color, 0.12 + o.p.light * 0.3); o.tail.uni.uA.value = 0.3 + o.p.light * 0.7; o.tail.update(o.x, o.y + 0.05, o.d - 1.2, p.d, cam.position); }
   for (let i = bits.length - 1; i >= 0; i--) { const b = bits[i]; b.t += dt; if (b.t > b.life) { bits.splice(i, 1); continue; } b.x += b.vx * dt; b.y += b.vy * dt - dt * 2 * b.t; b.z += (b.vz + p.speed * 0.32) * dt; const f = 1 - b.t / b.life; glows.add(b.x, b.y, b.z, b.size * (0.5 + f), b.col, f * 1.8); }
   glows.end();
   tail.uni.uA.value = 0.25 + p.light * 0.8; tail.update(p.x, p.y + 0.05, p.d - 1.2, p.d, cam.position);
-  sparkTail.update(sparkPos.x, sparkPos.y, p.d - sparkPos.z, p.d, cam.position); sparkTail.mesh.visible = !s.held && !holder;
+  sparkTail.mesh.visible = false;
   const bank = crane.root.children[0].rotation.z; tips.forEach((t, i) => { t.mesh.visible = !q.ssr; if (q.ssr) return; const w = i ? 2.4 : -2.4; t.uni.uA.value = rush * 1.1; t.update(p.x + Math.cos(bank) * w, p.y + Math.sin(bank) * w + 0.3, p.d - 0.6, p.d, cam.position); });
   for (const W of worlds) if (W === worlds[shown] || (morph > 0 && W === worlds[morphTo])) { W.update(sim); W.arrange(p.d); }
 
@@ -318,17 +346,19 @@ function draw(dt, now) {
 
   body.classList.toggle('ink', ink > 0.5 && (playing || st === 'pause'));
   if (playing) {
-    put($('held'), sim.heldTime.toFixed(q.ssr && playing && race ? 0 : 1));
-    const left = Math.max(0, Math.ceil(RUN_TIME - sim.t)); put($('clock'), `${Math.floor(left / 60)}:${String(left % 60).padStart(2, '0')}`);
+    const t = Math.max(0, sim.done || sim.t); put($('place'), ordinal(standing.place)); put($('clock'), `of ${standing.total}  ·  ${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`);
+    // Mini map, a few times a second on weak devices.
+    if (now - mapAt > (q.ssr ? 0.1 : 0.04) || now < mapAt) { mapAt = now; const len = sim.tr.len, lead = standing.list[0]; map.update(standing.list.map((f) => ({ key: f.key, color: COLORS[f.seat], u: f.done ? 1 : f.d / len, lead: f === lead && standing.total > 1, me: f.me }))); }
     // Speed meter: gold when flying, blue with a boost, red when something slowed you.
     const kmh = race && sim.t <= 0 ? 0 : p.speed * 3.6, g = $('gauge'); if (now - gaugeAt > (q.ssr ? 0.2 : 0.03) || now < gaugeAt) { gaugeAt = now; put($('speed').firstElementChild, String(Math.round(kmh))); $('arc').style.strokeDasharray = `${Math.min(100, kmh / 3.2).toFixed(1)} 200`; }
     g.classList.toggle('slow', p.stun > 0); g.classList.toggle('fast', kmh > 232 && p.stun <= 0);
-    // Weak devices get tags for the spark holder and the two nearest flyers only.
+    // Weak devices get tags for the leader and the two nearest flyers only.
     const gaps = q.ssr ? [...others.values()].map((o) => (o.fresh || o.d < p.d - 4 ? 999 : Math.abs(o.d - p.d))).sort((a, b) => a - b) : null, reach = gaps?.length > 2 ? Math.min(60, gaps[1]) : 60, slowText = !q.ssr || now - tagAt > 0.3 || now < tagAt; if (slowText) tagAt = now;
-    for (const o of others.values()) { const z = -(o.d - p.d); const has = o === holder; if (o.fresh || z > 4 || z < (has ? -240 : -reach)) { put(o.tag, ''); continue; } v3.set(bent(o.x, z), o.y + 1.7, z).project(cam); if (slowText || !o.tag.textContent) put(o.tag, has && z < -12 ? `${o.name} ${Math.round(-z)} m` : o.name); if ((o.tag.className === 'has') !== has) o.tag.className = has ? 'has' : ''; move(o.tag, `translate(${((v3.x * 0.5 + 0.5) * vw).toFixed(1)}px,${((0.5 - v3.y * 0.5) * vh).toFixed(1)}px) translate(-50%,-100%)`); }
-    const tag = $('tag'), gap = s.d - p.d; v3.set(bent(s.x, sparkPos.z), s.y + 1.4, sparkPos.z).project(cam);
-    if (race && !s.held && gap < -6) { put(tag, `Spark ${Math.round(-gap)} m behind you. Let go to slow down`); move(tag, `translate(${vw / 2}px,${vh * 0.2}px) translate(-50%,0)`); }
-    else if (!s.held && !holder && gap > 12) { if (slowText || !tag.textContent) put(tag, `${Math.round(gap)} m`); move(tag, `translate(${((v3.x * 0.5 + 0.5) * vw).toFixed(1)}px,${((0.5 - v3.y * 0.5) * vh).toFixed(1)}px) translate(-50%,-120%)`); } else put(tag, '');
+    const leader = standing.list[0].o;
+    for (const o of others.values()) { const z = -(o.d - p.d); const has = o === leader; if (o.fresh || z > 4 || z < (has ? -240 : -reach)) { put(o.tag, ''); continue; } v3.set(bent(o.x, z), o.y + 1.7, z).project(cam); if (slowText || !o.tag.textContent) put(o.tag, has && z < -12 ? `${o.name} ${Math.round(-z)} m` : o.name); if ((o.tag.className === 'has') !== has) o.tag.className = has ? 'has' : ''; move(o.tag, `translate(${((v3.x * 0.5 + 0.5) * vw).toFixed(1)}px,${((0.5 - v3.y * 0.5) * vh).toFixed(1)}px) translate(-50%,-100%)`); }
+    // Label over the next gate: which checkpoint, and how far.
+    const tag = $('tag'), gi = sim.course.gates.findIndex((gd) => gd > p.d), gd = sim.course.gates[gi], gap = gd - p.d;
+    if (gi >= 0 && gap > 14 && gap < 330) { const z = -gap; v3.set(bent(0, z), FIELD.yMax + 1.6, z).project(cam); if (slowText || !tag.textContent) put(tag, `${gi === sim.course.gates.length - 1 ? 'Finish' : `Checkpoint ${gi + 1}`}  ${Math.round(gap)} m`); move(tag, `translate(${((v3.x * 0.5 + 0.5) * vw).toFixed(1)}px,${((0.5 - v3.y * 0.5) * vh).toFixed(1)}px) translate(-50%,-100%)`); } else put(tag, '');
   }
 }
 
@@ -343,7 +373,7 @@ function tick(dt, now) {
       if (clock <= 0) acc = 0; else { acc = clock - sim.t; if (acc > 0.3) { sim.t = clock - STEP; acc = STEP; } }
     }
     while (acc >= STEP) {
-      acc -= STEP; const auto = !playing || away || params.has('auto'); const inp = auto ? autopilot(sim, brain) : input;
+      acc -= STEP; const auto = !playing || away || params.has('auto') || !!sim.done; const inp = auto ? autopilot(sim, brain) : input;
       if (st === 'end') break;
       sim.step(STEP, inp); if (playing) input.flick = null;
       if (!playing && sim.over) { newRun(sim.seed + 1); break; }
@@ -352,7 +382,7 @@ function tick(dt, now) {
     react(playing); if (playing && !params.has('auto')) coach();
     if (sayT > 0) { sayT -= dt; if (sayT <= 0) nextSay(); }
   }
-  draw(st === 'pause' && !race ? 0 : dt, now); sound.frame(sim.p.speed, shown, sim.s.held, st === 'play');
+  draw(st === 'pause' && !race ? 0 : dt, now); sound.frame(sim.p.speed, shown, st === 'play' && sim.p.speed > 55, st === 'play');
 }
 function loop(ms) {
   requestAnimationFrame(loop); const now = ms / 1000; if (steady && now - last < 0.029) return; const dt = Math.min(0.05, Math.max(0.001, now - last)), raw = now - last; last = now; tick(dt, now);
