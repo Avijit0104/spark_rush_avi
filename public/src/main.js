@@ -85,7 +85,8 @@ const GOLD = new THREE.Color('#ffb547'), CORAL = new THREE.Color('#ff5a2e'), EMB
 /* ---------------- friends ---------------- */
 const COLORS = ['#ff5a3c', '#2ec4b6', '#ffb52e', '#a06bff', '#ff5fa2', '#57b8ff', '#8fd14f', '#f4efe6'];
 const others = new Map(); // id -> everything we draw for another flyer
-const net = new Net(onNet); let room = null, race = null, snap = null, sentAt = 0, claimAt = 0, trailing = false;
+const SEND = 1 / 15; // seconds between position messages: a steady flow, so friends see you move evenly
+const net = new Net(onNet); let room = null, race = null, snap = null, sentAt = -9, claimAt = 0, trailing = false;
 const me = () => room?.players.find((p) => p.id === net.id);
 const nameOf = (id) => id === net.id ? 'You' : room?.players.find((p) => p.id === id)?.name || 'Someone';
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined) e.textContent = text; return e; };
@@ -112,7 +113,7 @@ function onNet(m) {
   if (m.t === 'warp') { Object.assign(sim.p, { d: m.d, x: m.x, y: m.y, tx: m.x, ty: m.y, stun: 0, safe: 1.5 }); input.tx = m.x; input.ty = m.y; return; }
   if (m.t === 's') {
     snap = m; snap.by = m.s[3]; const seen = new Set();
-    for (const a of m.p) { seen.add(a[0]); if (a[0] === net.id) { sim.heldTime = a[12]; continue; } const o = flyerFor(a[0]); if (!o) continue; o.at = m.k; o.g = { d: a[1], x: a[2], y: a[3], speed: a[6] }; Object.assign(o.p, { vx: a[4], vy: a[5], light: a[7], hold: !!(a[8] & 1), stun: a[9], rollX: a[11] }); if (a[10] > o.p.roll + 0.1 || !a[10]) o.p.roll = a[10]; }
+    for (const a of m.p) { seen.add(a[0]); if (a[0] === net.id) { sim.heldTime = a[12]; continue; } const o = flyerFor(a[0]); if (!o) continue; o.at = m.k; o.g = { d: a[1], x: a[2], y: a[3], speed: a[6], age: a[14] || 0 }; Object.assign(o.p, { vx: a[4], vy: a[5], light: a[7], hold: !!(a[8] & 1), stun: a[9], rollX: a[11] }); if (a[10] > o.p.roll + 0.1 || !a[10]) o.p.roll = a[10]; }
     for (const [id, o] of others) if (!seen.has(id)) { shared.remove(o.crane.root, o.tail.mesh); o.tag.remove(); others.delete(id); }
     if (m.s[5] !== sim.world) turnWorld(m.s[5]); board(m); return;
   }
@@ -170,7 +171,7 @@ function online(dt) {
   const p = sim.p, k = (net.now() - race.at) / 1000;
   if (k < 0) { const n = Math.ceil(-k); if (n <= 3 && n < race.counted) { race.counted = n; count(n); } } else if (race.counted > 0 && k < 1.5) { race.counted = 0; count('Go!'); }
   const lag = snap ? Math.max(0, Math.min(0.6, k - snap.k)) : 0, e = 1 - Math.exp(-dt * 12);
-  for (const o of others.values()) { if (!o.g) continue; const td = o.g.d + (k > 0 ? o.g.speed * lag : 0), tx = o.g.x + o.p.vx * Math.min(lag, 0.12), ty = o.g.y + o.p.vy * Math.min(lag, 0.12);
+  for (const o of others.values()) { if (!o.g) continue; const td = o.g.d + (k > 0 ? o.g.speed * lag : 0), ahead = Math.min(lag + o.g.age, 0.15), tx = o.g.x + o.p.vx * ahead, ty = o.g.y + o.p.vy * ahead;
     if (o.fresh || Math.abs(td - o.d) > 60) { o.d = td; o.x = tx; o.y = ty; o.fresh = false; o.tail.clear(); } else { o.d += (k > 0 ? o.g.speed * dt : 0); o.d += (td - o.d) * e * 0.6; o.x += (tx - o.x) * e; o.y += (ty - o.y) * e; } o.p.roll = Math.max(0, o.p.roll - dt); }
   const s = sim.s;
   if (snap) { const [sd, sx, sy, , calmFor] = snap.s, holder = others.get(snap.by); s.held = snap.by === net.id; s.calm = Math.max(0, calmFor - lag);
@@ -184,7 +185,8 @@ function touching(k) {
   if (!snap.by && touchesSpark(s, p) && k > claimAt) { claimAt = k + 0.25; net.say({ t: 'claim' }); }
   for (const [id, o] of others) { if (o.fresh || Math.abs(o.d - p.d) > 2.6 || Math.hypot(o.x - p.x, o.y - p.y) > 2.2) continue;
     if (p.roll > 0) { if (o.met > sim.t) continue; o.met = sim.t + 0.3; net.say({ t: 'bump', to: id }); } else if (p.safe <= 0 && o.p.roll <= 0 && o.metT < sim.t) { o.metT = sim.t + 0.6; net.say({ t: 'touch', to: id }); } }
-  if (k > sentAt + 0.07 || k < sentAt) { sentAt = k; const f = (v) => Math.round(v * 100) / 100; net.say({ t: 'st', k: f(k), d: f(p.d), x: f(p.x), y: f(p.y), vx: f(p.vx), vy: f(p.vy), sp: f(p.speed), l: f(p.light), h: p.hold, sn: f(p.stun), sf: f(p.safe), r: f(p.roll), rx: f(p.rollX) }); }
+  if (k < sentAt - 0.2 || k > sentAt + 0.3) sentAt = k - SEND; // first message, or the clock moved
+  if (k >= sentAt + SEND) { sentAt += SEND; const f = (v) => Math.round(v * 100) / 100; net.say({ t: 'st', k: f(k), d: f(p.d), x: f(p.x), y: f(p.y), vx: f(p.vx), vy: f(p.vy), sp: f(p.speed), l: f(p.light), h: p.hold, sn: f(p.stun), sf: f(p.safe), r: f(p.roll), rx: f(p.rollX) }); }
 }
 function count(n) { const c = $('count'); c.textContent = n; c.classList.remove('on'); void c.offsetWidth; c.classList.add('on'); sound.fx(n === 'Go!' ? 'ready' : 'ember'); }
 

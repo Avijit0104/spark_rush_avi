@@ -173,7 +173,7 @@ export class Room {
   shot(t) {
     const s = this.spark;
     this.all({ t: 's', k: r2(t), s: [r2(s.d), r2(s.x), r2(s.y), s.by, r2(s.calm), this.world],
-      p: this.players.map((p) => { const f = p.f; return [p.id, r2(f.d), r2(f.x), r2(f.y), r2(f.vx), r2(f.vy), r2(f.speed), r2(f.light), (f.hold ? 1 : 0) | (p.away ? 4 : 0), r2(f.stun), r2(f.roll), r2(f.rollX), r2(p.held), f.safe > 0 ? 1 : 0]; }) });
+      p: this.players.map((p) => { const f = p.f; return [p.id, r2(f.d), r2(f.x), r2(f.y), r2(f.vx), r2(f.vy), r2(f.speed), r2(f.light), (f.hold ? 1 : 0) | (p.away ? 4 : 0), r2(f.stun), r2(f.roll), r2(f.rollX), r2(p.held), f.safe > 0 ? 1 : 0, !p.bot && !p.away && p.raw ? r2(Math.max(0, Math.min(0.5, t - p.at))) : 0]; }) });
   }
   finish() {
     this.results = [...this.players].sort((a, b) => b.held - a.held || b.caught - a.caught).map((p) => ({ id: p.id, name: p.name, seat: p.seat, bot: p.bot, held: r2(p.held), caught: p.caught, steals: p.steals }));
