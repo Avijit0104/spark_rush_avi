@@ -95,17 +95,19 @@ const GLASSY = `
   vec3 V=normalize(cameraPosition-vW);float fres=pow(1.-sat(V.y),3.);
 `;
 // Obstacles are the same boxes in every world; each world only dresses them differently.
+// Room for 80 of each kind: Hard can have 50+ kites in sight at once, and anything past the limit would pop in late.
+const MAX_OB = 80;
 function obstacleSet(scene, defs, q) {
-  const set = {};
+  const set = {}, far = q.far || 290;
   for (const [type, { geo, material }] of Object.entries(defs)) {
-    const m = new THREE.InstancedMesh(geo, material, 40); m.frustumCulled = false; m.count = 0;
-    geo.setAttribute('aV', new THREE.InstancedBufferAttribute(new Float32Array(40), 1));
+    const m = new THREE.InstancedMesh(geo, material, MAX_OB); m.frustumCulled = false; m.count = 0;
+    geo.setAttribute('aV', new THREE.InstancedBufferAttribute(new Float32Array(MAX_OB), 1));
     scene.add(m); set[type] = m;
   }
   return (sim) => {
     for (const m of Object.values(set)) m.count = 0;
-    for (const row of sim.visibleRows(sim.p.d - 25, sim.p.d + (q.far || 290))) for (const o of row.obstacles) {
-      const m = set[o.type]; if (m.count >= 40) continue;
+    for (const row of sim.visibleRows(sim.p.d - 25, sim.p.d + far)) for (const o of row.obstacles) {
+      const m = set[o.type], z = o.d - sim.p.d; if (m.count >= MAX_OB || z < -25 || z > far + 10) continue;
       const sw = o.amp ? Math.cos(sim.t * o.rate + o.ph) : 0;
       dummy.position.set(obstacleX(o, sim.t), o.type === 'pillar' ? 0 : obstacleY(o, sim.t), -(o.d - sim.p.d));
       // kites lean into their loop, lanterns swing gently on their string
