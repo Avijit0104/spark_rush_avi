@@ -35,6 +35,7 @@
   <input id="name" maxlength="14" autocomplete="nickname" spellcheck="false" placeholder="Type your name">
   <div class="row"><button id="host">Play with friends</button><button id="go" class="alt">Race solo</button></div>
   <div class="row sizes" id="t-size"><span>Track</span><button class="alt" data-size="small">Small</button><button class="alt" data-size="medium">Medium</button><button class="alt" data-size="large">Large</button></div>
+  <div class="row sizes" id="t-mode"><span>Mode</span><button class="alt" data-mode="easy">Easy</button><button class="alt" data-mode="medium">Medium</button><button class="alt" data-mode="hard">Hard</button></div>
   <form id="joinform" class="row"><input id="code" aria-label="Room code" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Room code"><button class="alt">Join</button></form>
   <p id="note" role="status"></p>
 </section>
@@ -46,6 +47,7 @@
     <div id="l-host">
       <div class="set"><span>Bots</span><button id="less" class="alt" aria-label="Fewer bots">−</button><b id="l-bots">0</b><button id="more" class="alt" aria-label="More bots">+</button></div>
       <div class="set sizes" id="l-size"><span>Track</span><button class="alt" data-size="small">Small</button><button class="alt" data-size="medium">Medium</button><button class="alt" data-size="large">Large</button></div>
+      <div class="set sizes" id="l-mode"><span>Mode</span><button class="alt" data-mode="easy">Easy</button><button class="alt" data-mode="medium">Medium</button><button class="alt" data-mode="hard">Hard</button></div>
       <label class="set" for="l-open"><span>Let anyone join</span><input type="checkbox" id="l-open"></label>
     </div>
     <button id="l-start">Start the race</button>

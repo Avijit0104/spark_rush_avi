@@ -2,7 +2,7 @@
 
 **Play it: https://spark-rush.avibose000.workers.dev**
 
-Hold to fly, flick to dodge, race through glowing checkpoints to the finish line. Every checkpoint takes you to another world. Pick a small, medium or large track. Solo against three bots, or in rooms of 2 to 8 friends and bots.
+Hold to fly, flick to dodge, race through glowing checkpoints to the finish line. Every checkpoint takes you to another world. Pick a small, medium or large track, and Easy, Medium or Hard: Medium and Hard send obstacles in quick bursts, and Hard adds fighter kites and bobbing lanterns. Solo against three bots, or in rooms of 2 to 8 friends and bots.
 
 - **Play on this PC:** double-click `play.bat`, then open http://localhost:5178
 - **Phones on the same Wi-Fi:** run `play.bat --lan` and open the address it prints.
@@ -14,8 +14,8 @@ Friend's Night: opens rooms with `/?room=CODE#name=Someone`, and reads player co
 
 | File | What it holds |
 |---|---|
-| `public/src/sim.js` | Game rules, shared by the browser and the server |
-| `server/room.js` | One room: players, bots, the track size, the race and finish order |
+| `public/src/sim.js` | Game rules, shared by the browser and the server, including the three modes and their bursts |
+| `server/room.js` | One room: players, bots, the track size and mode, the race and finish order |
 | `server/worker.js` | Runs rooms on Cloudflare |
 | `server/dev.mjs` | Runs the same rooms on this PC |
 | `public/src/net.js` | Connection and shared clock |

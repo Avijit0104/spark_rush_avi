@@ -6,7 +6,7 @@ export const TRACKS = {
   medium: { len: 5200, cps: 4, name: 'Medium' },
   large: { len: 8400, cps: 6, name: 'Large' },
 };
-export const trackOf = (size) => TRACKS[size] || TRACKS.medium;
+export const trackOf = (size) => (Object.hasOwn(TRACKS, size) ? TRACKS[size] : TRACKS.medium);
 // Checkpoint k (1..cps) sits at k/(cps+1) of the way; the finish line is at the end.
 export const checkpointD = (tr, k) => tr.len * k / (tr.cps + 1);
 export const passed = (tr, d) => Math.max(0, Math.min(tr.cps, Math.floor(d * (tr.cps + 1) / tr.len)));
@@ -15,6 +15,16 @@ const GATE_CLEAR = 28;
 const GLIDE = 34, FLY = 62, STUNNED = 17;
 // Obstacle rows: far apart at first, closer together the further (and so the faster) you fly.
 const ROW_START = 230, GAP_EASY = 56, GAP_BUSY = 38, BUSY_FROM = 600;
+// Three modes. Easy is the race as it always was. Medium and Hard pack the rows closer and throw in bursts
+// ("splashes") of obstacles that come one right after another; Hard also brings kites and lanterns.
+// Every splash is built around a clear path that only drifts a little from piece to piece, so it can always be flown.
+export const MODES = {
+  easy: { name: 'Easy', gap: 1, splash: 0, step: 0, pieces: [0, 0], kinds: false, bot: 0 },
+  medium: { name: 'Medium', gap: 0.86, splash: 0.36, step: 19, pieces: [3, 4], kinds: false, bot: 0.01 },
+  hard: { name: 'Hard', gap: 0.78, splash: 0.5, step: 16, pieces: [4, 6], kinds: true, bot: 0.025 },
+};
+export const modeKey = (m) => (Object.hasOwn(MODES, m) ? m : 'easy');
+export const modeOf = (m) => MODES[modeKey(m)];
 
 export function rng(seed) {
   let a = seed >>> 0;
@@ -48,17 +58,71 @@ export function makeRow(seed, i, d, gap) {
 }
 
 export const obstacleX = (o, t) => o.x + (o.amp ? Math.sin(t * o.rate + o.ph) * o.amp : 0);
+// Kites loop in a figure of eight; lanterns bob up and down. Everything else keeps its height.
+export const obstacleY = (o, t) => o.y + (o.ay ? Math.sin((o.type === 'kite' ? 2 : 1) * (t * o.rate + o.ph)) * o.ay : 0);
+
+// A splash: a quick burst of pieces, `step` apart, around a clear path that drifts a little each time.
+// Every piece keeps at least CLEAR between its furthest swing and the path, counting the flyer's own size.
+const CLEAR = 1.7, SHIFT_X = 2.4, SHIFT_Y = 1.5, HIT_X = 0.75, HIT_Y = 0.32;
+export const clearOf = (o, x, y) => Math.max(Math.abs(o.x - x) - o.hw - (o.amp || 0) - HIT_X, Math.abs(o.y - y) - o.hh - (o.ay || 0) - HIT_Y);
+export function makeSplash(seed, i, d, n, md) {
+  const r = rng(seed * 6007 + i * 15485863 + 11), list = [], path = [];
+  let cx = (r() - 0.5) * 9, cy = 3.2 + r() * 5.6;
+  const base = (type, x, y, dd, sz) => ({ type, x, y, d: dd, amp: 0, rate: 0, ph: 0, ay: 0, v: r(), ...sz });
+  const ok = (o) => clearOf(o, cx, cy) >= CLEAR && o.x - o.hw - (o.amp || 0) < FIELD.x + 1 && o.x + o.hw + (o.amp || 0) > -FIELD.x - 1;
+  const kinds = md.kinds ? ['wall', 'kites', 'bar', 'lanterns', 'kites', 'tram', 'wall', 'lanterns'] : ['wall', 'bar', 'tram', 'wall', 'post'];
+  let last = '';
+  for (let j = 0; j < n; j++) {
+    const dd = d + j * md.step;
+    if (j) { cx = clamp(cx + (r() - 0.5) * 2 * SHIFT_X, -6.6, 6.6); cy = clamp(cy + (r() - 0.5) * 2 * SHIFT_Y, 2.8, 9.4); }
+    path.push({ d: dd, x: cx, y: cy });
+    let kind = kinds[Math.floor(r() * kinds.length)]; if (kind === last) kind = kinds[(kinds.indexOf(kind) + 1) % kinds.length]; last = kind;
+    const add = (o) => { if (ok(o)) list.push(o); };
+    const pillar = (x, ddd = dd) => add(base('pillar', x, 7, ddd, { hw: 1.45, hh: 8, hd: 1.3 }));
+    const reachX = 1.45 + HIT_X + CLEAR, reachY = (hh) => hh + HIT_Y + CLEAR;
+    if (kind === 'wall') { // two towers, one each side of the path
+      const a = r() * 1.4, b = r() * 1.4; pillar(cx - reachX - a); pillar(cx + reachX + b);
+      if (md.kinds && r() < 0.5) pillar(cx + (r() < 0.5 ? -1 : 1) * (reachX + 4.2 + r() * 2), dd + 5);
+    } else if (kind === 'post') { // one tower, on the wider side
+      pillar(cx + (cx > 0 ? -1 : 1) * (reachX + r() * 2));
+    } else if (kind === 'bar') { // a beam above or below the path, and a tower beside it
+      const room = cy - FIELD.yMin > FIELD.yMax - cy, y = room ? cy - reachY(0.75) - r() * 1.2 : cy + reachY(0.75) + r() * 1.2;
+      add(base('bar', 0, y, dd, { hw: 16, hh: 0.75, hd: 1.0 }));
+      if (r() < 0.6) pillar(cx + (r() < 0.5 ? -1 : 1) * (reachX + 0.5 + r() * 2.5), dd + 6);
+    } else if (kind === 'tram') { // a swinging tram above or below
+      const amp = 2.4 + r() * 2.4, up = cy < 6.3, y = up ? cy + reachY(1.15) + r() : cy - reachY(1.15) - r();
+      add(base('mover', (r() - 0.5) * 6, y, dd, { hw: 1.5, hh: 1.15, hd: 3.6, amp, rate: 0.8 + r() * 0.5, ph: r() * 6.28 }));
+    } else if (kind === 'kites') { // a flock of fighter kites scattered round the path
+      const want = 3 + Math.floor(r() * 3);
+      for (let k = 0, made = 0; k < 24 && made < want; k++) {
+        const o = base('kite', (r() - 0.5) * 2 * FIELD.x, FIELD.yMin + 0.8 + r() * (FIELD.yMax - FIELD.yMin - 1.4), dd + (r() - 0.5) * 7, { hw: 0.95, hh: 1.15, hd: 0.5, amp: 0.9 + r() * 0.6, ay: 0.6 + r() * 0.4, rate: 1.3 + r() * 0.8, ph: r() * 6.28 });
+        if (ok(o)) { list.push(o); made++; }
+      }
+    } else { // a string of lanterns bobbing up and down
+      const ay = 1.6 + r() * 0.9, rate = 1.6 + r() * 0.6, ph = r() * 6.28;
+      for (let x = -8.4 + r() * 2.4, k = 0; x < 9; x += 3.4 + r() * 1.6, k++) add(base('lantern', x, 3 + r() * 6, dd + (k % 2) * 2.5, { hw: 1.0, hh: 1.25, hd: 1.0, ay, rate, ph: ph + k * 0.9 }));
+    }
+  }
+  return { i, d, obstacles: list, path, splash: true };
+}
 
 // The track: same seed, same obstacles, for every player. Rows get busier until 70% of the way, then stay busy.
 export class Course {
-  constructor(seed, size) {
-    this.seed = seed; this.tr = trackOf(size); this.rows = new Map(); this.empty = false; this.ds = [ROW_START];
+  constructor(seed, size, mode = 'easy') {
+    this.seed = seed; this.tr = trackOf(size); this.mode = modeKey(mode); this.md = modeOf(mode); this.rows = new Map(); this.empty = false; this.ds = [ROW_START];
     this.busyLen = Math.max(1000, this.tr.len * 0.7 - BUSY_FROM);
     const gates = []; for (let k = 1; k <= this.tr.cps; k++) gates.push(checkpointD(this.tr, k)); gates.push(this.tr.len); this.gates = gates;
   }
-  gap(d) { return GAP_EASY + (GAP_BUSY - GAP_EASY) * clamp((d - BUSY_FROM) / this.busyLen, 0, 1); }
-  // Where row i starts.
-  rowD(i) { const ds = this.ds; while (ds.length <= i) { const last = ds[ds.length - 1]; ds.push(last + this.gap(last)); } return ds[i]; }
+  gap(d) { return (GAP_EASY + (GAP_BUSY - GAP_EASY) * clamp((d - BUSY_FROM) / this.busyLen, 0, 1)) * this.md.gap; }
+  // How many pieces row i's splash has, or 0 for an ordinary row. Splashes get a little more common further along.
+  splash(i) {
+    const md = this.md; if (!md.splash || i < 3) return 0;
+    const r = rng(this.seed * 4241 + i * 7717 + 3), d = this.ds[i] ?? this.rowD(i), far = clamp(d / this.tr.len, 0, 1);
+    if (r() > md.splash * (0.7 + 0.6 * far)) return 0;
+    return md.pieces[0] + Math.floor(r() * (md.pieces[1] - md.pieces[0] + 1));
+  }
+  // Where row i starts. A splash takes up its own stretch before the next row.
+  rowD(i) { const ds = this.ds; while (ds.length <= i) { const n = ds.length - 1, last = ds[n], s = this.md.splash ? this.splash(n) : 0; ds.push(last + this.gap(last) + (s ? (s - 0.4) * this.md.step : 0)); } return ds[i]; }
   // The first row that starts at or after distance d.
   rowAt(d) {
     const ds = this.ds; while (ds[ds.length - 1] < d) this.rowD(ds.length);
@@ -66,13 +130,14 @@ export class Course {
     return lo;
   }
   row(i) {
-    if (!this.rows.has(i)) {
-      const d = this.rowD(i), g = this.gap(d), row = makeRow(this.seed, i, d, g);
+    let row = this.rows.get(i);
+    if (!row) {
+      const d = this.rowD(i), g = this.gap(d), s = this.md.splash ? this.splash(i) : 0; row = s ? makeSplash(this.seed, i, d, s, this.md) : makeRow(this.seed, i, d, g);
       // keep the stretch just before each gate, and everything past the finish, empty
       row.obstacles = row.obstacles.filter((o) => !this.gates.some((gd) => o.d + o.hd > gd - GATE_CLEAR && o.d - o.hd < gd + 4) && o.d < this.tr.len);
       this.rows.set(i, row); if (this.rows.size > 150) this.rows.delete(Math.min(...this.rows.keys()));
     }
-    return this.rows.get(i);
+    return row;
   }
   visibleRows(from, to) {
     if (this.empty) return []; // open sky behind the title screen
@@ -120,8 +185,8 @@ export function fly(p, dt, input, course, t, emit, mod = 1) {
 
   for (const row of course.visibleRows(p.d - 12, p.d + 12)) {
     row.obstacles.forEach((o, n) => {
-      const id = row.i * 8 + n, dd = o.d - p.d;
-      const gx = Math.abs(obstacleX(o, t) - p.x) - o.hw - 0.75, gy = Math.abs(o.y - p.y) - o.hh - 0.32;
+      const id = row.i * 64 + n, dd = o.d - p.d;
+      const gx = Math.abs(obstacleX(o, t) - p.x) - o.hw - 0.75, gy = Math.abs(obstacleY(o, t) - p.y) - o.hh - 0.32;
       const gap = Math.max(gx, gy);
       if (Math.abs(dd) < o.hd + 0.6 && gap < 0 && p.safe <= 0) {
         slow(p, 1); p.hits++; p.passed.add(id); emit('hit');
@@ -140,13 +205,14 @@ export function draft(p, others) {
 }
 export const BOT_NAMES = ['Kanu', 'Titun', 'Vombol', 'Lullu', 'Guddu', 'Bisu', 'Koli'];
 // Bots fly a little slower than a flyer who holds all the way, so a person who dodges well can win.
-export const botPace = (seat) => 0.87 + (seat % 4) * 0.022;
+// On Medium and Hard they are a touch sharper, since the busier sky slows them down too.
+export const botPace = (seat, mode) => 0.87 + (seat % 4) * 0.022 + modeOf(mode).bot;
 export const ordinal = (n) => n + ([, 'st', 'nd', 'rd'][n % 100 > 10 && n % 100 < 14 ? 0 : n % 10] || 'th');
 
 // The solo race against bots, and the local half of an online one (remote = true: the server keeps the places).
 export class Sim {
-  constructor(seed = 1, remote = false, size = 'medium', bots = 0) {
-    this.seed = seed; this.remote = remote; this.t = 0; this.course = new Course(seed, size); this.tr = this.course.tr; this.events = [];
+  constructor(seed = 1, remote = false, size = 'medium', bots = 0, mode = 'easy') {
+    this.seed = seed; this.remote = remote; this.t = 0; this.course = new Course(seed, size, mode); this.mode = this.course.mode; this.md = this.course.md; this.tr = this.course.tr; this.events = [];
     this.p = makeFlyer(bots ? -3 : 0, 4); this.world = 0; this.gates = 0; this.done = 0; this.place = 0; this.over = false; this.mod = 1;
     this.bots = Array.from({ length: bots }, (_, i) => ({ id: -1 - i, name: BOT_NAMES[i], seat: i + 1, p: makeFlyer(-3 + (i + 1) * 2.4, 4 + ((i + 1) % 2) * 1.6), brain: { ph: i * 2.1 + 1 }, done: 0 }));
     this.finished = 0;
@@ -171,7 +237,7 @@ export class Sim {
     if (this.remote) return;
     for (const b of this.bots) {
       const others = [p, ...this.bots.filter((o) => o !== b).map((o) => o.p)];
-      fly(b.p, dt, autopilot({ p: b.p, t: this.t, visibleRows: (x, y) => this.visibleRows(x, y) }, b.brain), this.course, this.t, () => {}, draft(b.p, others).mod * botPace(b.seat));
+      fly(b.p, dt, autopilot({ p: b.p, t: this.t, visibleRows: (x, y) => this.visibleRows(x, y) }, b.brain), this.course, this.t, () => {}, draft(b.p, others).mod * botPace(b.seat, this.mode));
       if (!b.done && b.p.d >= this.tr.len) { b.done = this.t; b.place = ++this.finished; this.emit('botDone', { name: b.name, place: b.place }); }
     }
     if (this.done && this.t > this.done + 2.5) { this.over = true; this.emit('over'); }
@@ -190,7 +256,7 @@ export function autopilot(sim, mem) {
     let c = Math.hypot(x - aim.x, y - aim.y) + 0.35 * Math.hypot(x - p.x, y - p.y);
     for (const o of obs) {
       const eta = Math.max(0, (o.d - p.d) / p.speed);
-      const g = Math.max(Math.abs(obstacleX(o, sim.t + eta) - x) - o.hw - 0.75, Math.abs(o.y - y) - o.hh - 0.32);
+      const g = Math.max(Math.abs(obstacleX(o, sim.t + eta) - x) - o.hw - 0.75, Math.abs(obstacleY(o, sim.t + eta) - y) - o.hh - 0.32);
       if (g < 0.9) c += (0.9 - g + 0.5) * 60 / (1 + eta);
     }
     if (c < best) { best = c; bx = x; by = y; }

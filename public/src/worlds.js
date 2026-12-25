@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { U, LOOP, HEAD, NOISE, VERT, FRAG, mat } from './shaders.js';
-import { rng, obstacleX } from './sim.js';
+import { rng, obstacleX, obstacleY } from './sim.js';
 
 const thick = (den, q) => (q.far ? Math.max(den, 1.72 / q.far) : den); // fog has to close before scenery stops
 const C = (h) => new THREE.Color(h);
@@ -33,6 +33,18 @@ function arranger(scene, q) {
   };
 }
 const boxes = (...b) => mergeGeometries(b.map(([w, h, d, x, y, z]) => new THREE.BoxGeometry(w, h, d).translate(x, y, z)));
+// Hard mode's own obstacles. A fighter kite (a square turned on its corner, with a short tail) and a hanging lantern.
+// vL.z tells the shaders which part is which: the kite's sail sits at z 0, its spine and tail just in front.
+function kiteGeo() {
+  const sail = new THREE.BoxGeometry(1.75, 1.75, 0.12), spine = new THREE.BoxGeometry(0.09, 2.5, 0.2).rotateZ(-0.785).translate(0, 0, 0.1);
+  const tail = new THREE.BoxGeometry(0.5, 0.5, 0.1).rotateZ(0.2).translate(0.95, -0.95, 0.06), tail2 = new THREE.BoxGeometry(0.34, 0.34, 0.1).translate(1.45, -1.3, 0.06);
+  return mergeGeometries([sail, spine, tail, tail2].map((g) => g.toNonIndexed()));
+}
+function lanternGeo() {
+  const body = new THREE.SphereGeometry(1, 20, 14).scale(0.95, 1.2, 0.95), cap = new THREE.CylinderGeometry(0.5, 0.55, 0.22, 16).translate(0, 1.18, 0);
+  const foot = new THREE.CylinderGeometry(0.55, 0.45, 0.2, 16).translate(0, -1.18, 0), cord = new THREE.BoxGeometry(0.05, 4, 0.05).translate(0, 3.2, 0);
+  return mergeGeometries([body, cap, foot, cord].map((g) => g.toNonIndexed()));
+}
 
 /* ---------------- sign lettering: Bengali street signs, drawn once to a texture ---------------- */
 function signAtlas() {
@@ -94,8 +106,10 @@ function obstacleSet(scene, defs, q) {
     for (const m of Object.values(set)) m.count = 0;
     for (const row of sim.visibleRows(sim.p.d - 25, sim.p.d + (q.far || 290))) for (const o of row.obstacles) {
       const m = set[o.type]; if (m.count >= 40) continue;
-      dummy.position.set(obstacleX(o, sim.t), o.type === 'pillar' ? 0 : o.y, -(o.d - sim.p.d));
-      dummy.rotation.set(0, 0, o.amp ? -Math.cos(sim.t * o.rate + o.ph) * 0.12 : 0); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
+      const sw = o.amp ? Math.cos(sim.t * o.rate + o.ph) : 0;
+      dummy.position.set(obstacleX(o, sim.t), o.type === 'pillar' ? 0 : obstacleY(o, sim.t), -(o.d - sim.p.d));
+      // kites lean into their loop, lanterns swing gently on their string
+      dummy.rotation.set(0, 0, o.type === 'kite' ? -sw * 0.45 + 0.785 : o.type === 'lantern' ? Math.sin(sim.t * o.rate * 1.3 + o.ph) * 0.15 : -sw * 0.12); dummy.scale.set(1, 1, 1); dummy.updateMatrix();
       m.geometry.attributes.aV.array[m.count] = o.v; m.setMatrixAt(m.count++, dummy.matrix);
     }
     for (const m of Object.values(set)) { m.instanceMatrix.needsUpdate = true; m.geometry.attributes.aV.needsUpdate = true; }
@@ -271,6 +285,14 @@ export function makeCity(q) {
     pillar: { geo: boxes([2.85, 14.4, 0.7, 0, 7.2, 0], [0.35, 15.4, 1.0, 0, 7.7, 0], [3.4, 0.7, 2, 0, 0.35, 0]), material: pillar },
     bar: { geo: boxes([32, 1.1, 1.8, 0, 0, 0], [32, 0.18, 2.1, 0, 0.66, 0], [32, 0.18, 2.1, 0, -0.66, 0]), material: bar },
     mover: { geo: boxes([2.8, 2.05, 7, 0, 0, 0], [2.2, 0.25, 6.2, 0, 1.12, 0], [3.0, 0.14, 7.2, 0, -0.98, 0]), material: tram },
+    // neon fighter kites: two-colour paper with a glowing rim, like the kites over Kolkata rooftops
+    kite: { geo: kiteGeo(), material: obMat(`void main(){vec3 n=normalize(vN);vec3 a=vV<.33?vec3(1.,.16,.3):vV<.66?vec3(1.,.55,.08):vec3(.15,.85,1.);vec3 b=vec3(.98,.92,.8);
+      float hf=step(0.,vL.x+vL.y);vec3 c=mix(a,b,hf*.65)*.85;float rim=smoothstep(.72,.86,max(abs(vL.x),abs(vL.y)));c+=a*2.6*rim;
+      if(vL.z>.04)c=a*2.2;c+=vec3(.2,.1,.05)*sparkLight(vW);gl_FragColor=vec4(fogged(c,vW),1.);}`) },
+    // paper lanterns, lit from inside
+    lantern: { geo: lanternGeo(), material: obMat(`void main(){vec3 n=normalize(vN);float rib=smoothstep(.06,.0,abs(fract(atan(vL.x,vL.z)*1.27)-.5)-.44);
+      vec3 hue=vV<.5?vec3(1.,.45,.12):vec3(1.,.2,.28);vec3 c=hue*(1.6+.9*sat(dot(n,normalize(cameraPosition-vW))))*(1.-rib*.55);
+      if(abs(vL.y)>1.08)c=vec3(.12,.05,.03)+hue*.3;if(vL.y>1.3)c=vec3(.05);gl_FragColor=vec4(fogged(c,vW),1.);}`) },
   }, q);
   return { scene, env, water: w, update, arrange: arranger(scene, q) };
 }
@@ -400,6 +422,13 @@ export function makeInk(q) {
         vec2 sc=vec2(atan(vL.x,vL.y)*5.,vL.z*4.);float sc1=abs(length(fract(sc+vec2(step(1.,mod(sc.y,2.))*.5,0.))-.5)-.42);c*=.86+.14*smoothstep(0.,.14,sc1);
         c*=.5+.62*l;float eye=length(vec3(abs(vL.x)-.72,vL.y-.28,vL.z+2.35));c=mix(c,vec3(.02),smoothstep(.24,.19,eye));
         c+=c*sparkLight(vW);gl_FragColor=vec4(fogged(c,vW),1.);}`, `float sw=(position.z+3.3)*.16;transformed.x+=sin(uTime*5.+aV*20.-position.z*.9)*sw*.55;`) },
+    // rice-paper kites with an ink stroke and a red seal
+    kite: { geo: kiteGeo(), material: obMat(`void main(){vec3 n=normalize(vN);float l=dot(n,uSun)*.5+.5;float g=vn(vL.xy*3.+vV*20.);
+      vec3 c=mix(vec3(.82,.74,.58),vec3(.93,.87,.72),g)*(.55+.5*l);float stroke=smoothstep(.16,.06,abs(vL.x-vL.y*.3+sin(vL.y*3.+vV*9.)*.15));c=mix(c,vec3(.06,.05,.05),stroke*.85);
+      c=mix(c,vec3(.75,.1,.05),smoothstep(.24,.18,length(vL.xy-vec2(-.3,.35))));if(vL.z>.04)c=vec3(.08,.05,.04);c+=c*sparkLight(vW);gl_FragColor=vec4(fogged(c,vW),1.);}`) },
+    lantern: { geo: lanternGeo(), material: obMat(`void main(){vec3 n=normalize(vN);float rib=smoothstep(.06,.0,abs(fract(atan(vL.x,vL.z)*1.27)-.5)-.44);
+      vec3 c=mix(vec3(.82,.13,.055),vec3(1.,.55,.25),.35+.4*sat(dot(n,normalize(cameraPosition-vW))))*(1.-rib*.5);
+      if(abs(vL.y)>1.08)c=vec3(.08,.05,.04);c+=c*sparkLight(vW);gl_FragColor=vec4(fogged(c,vW),1.);}`) },
   }, q);
   update.koi = true; scene.children[scene.children.length - 1].material.side = THREE.DoubleSide;
   return { scene, env, water: w, update, arrange: arranger(scene, q) };

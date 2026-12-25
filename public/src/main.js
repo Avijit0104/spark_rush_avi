@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { Sim, autopilot, draft, slow, FIELD, TRACKS, trackOf, passed, ordinal } from './sim.js';
+import { Sim, autopilot, draft, slow, FIELD, TRACKS, MODES, trackOf, modeOf, modeKey, passed, ordinal } from './sim.js';
 import { makeMap } from './map.js';
 import { Net, newCode } from './net.js';
 import { U, setLook } from './shaders.js';
@@ -72,9 +72,10 @@ let sim, brain = {}, shown = 0, morph = 0, morphTo = 0, bits = [], shake = 0, hi
 const input = { hold: false, tx: 0, ty: 4, flick: null };
 const told = {};
 const map = makeMap($('map'));
-let size = TRACKS[localStorage.getItem('spark-size')] ? localStorage.getItem('spark-size') : 'medium', myPlace = 0;
-function newRun(seed, remote = false, sz = 'medium', bots = 0) {
-  sim = new Sim(seed, remote, sz, bots); sim.empty = state() !== 'play'; brain = {}; shown = sim.world; morph = 0; bits = []; hit = shake = 0; myPlace = 0;
+let size = Object.hasOwn(TRACKS, localStorage.getItem('spark-size')) ? localStorage.getItem('spark-size') : 'medium', myPlace = 0;
+let mode = modeKey(localStorage.getItem('spark-mode'));
+function newRun(seed, remote = false, sz = 'medium', bots = 0, md = 'easy') {
+  sim = new Sim(seed, remote, sz, bots, md); sim.empty = state() !== 'play'; brain = {}; shown = sim.world; morph = 0; bits = []; hit = shake = 0; myPlace = 0;
   if (state() === 'play') map.build(seed, sim.tr);
   input.tx = 0; input.ty = 4; input.flick = null; input.hold = ptr !== null || keys.size > 0; [tail, sparkTail, ...tips].forEach((r) => r.clear());
 }
@@ -104,7 +105,7 @@ function flyerFor(id, given) {
   o.tag.style.color = c; $('tags').append(o.tag); shared.add(o.crane.root, o.tail.mesh); others.set(id, o); return o;
 }
 function onNet(m) {
-  if (m.t === 'you' && net.create) { net.say({ t: 'size', v: size }); return; } // a new room starts on the track size picked on the title screen
+  if (m.t === 'you' && net.create) { net.say({ t: 'size', v: size }); net.say({ t: 'mode', v: mode }); return; } // a new room starts on the track size and mode picked on the title screen
   if (m.t === 'no') {
     const why = { missing: "There's no room with that code.", full: 'That room is full.', taken: 'taken', idle: 'The room closed because nobody was playing.', lost: 'The connection was lost.', offline: "Can't reach the game server. Check your internet." }[m.why] || 'Could not join.';
     if (m.why === 'taken') return net.open(newCode(), myName(), true);
@@ -113,9 +114,9 @@ function onNet(m) {
   if (m.t === 'wait') { if (race) say('Reconnecting...', 1.5); else $('l-wait').textContent = 'Reconnecting...'; return; }
   if (m.t === 'lobby') { room = m; const mine = me(); if (mine) crane.uni.uTint.value.set(COLORS[mine.seat]); if (m.phase === 'lobby') { if (race && m.results) results(m.results); else if (state() !== 'end') { race = null; showLobby(); } } if (state() === 'end') endButtons(); if (state() === 'lobby') showLobby(); return; }
   if (m.t === 'go') {
-    race = { at: m.at, counted: 9 }; snap = null; clearOthers(); state('play'); body.classList.add('online'); body.classList.remove('solo-run'); newRun(m.seed, true, m.size); view.side = 0; trailing = false;
+    race = { at: m.at, counted: 9 }; snap = null; clearOthers(); state('play'); body.classList.add('online'); body.classList.remove('solo-run'); newRun(m.seed, true, m.size, 0, m.mode); view.side = 0; trailing = false;
     Object.assign(sim.p, { d: m.d, x: m.x, y: m.y, tx: m.x, ty: m.y }); input.tx = m.x; input.ty = m.y; sim.gates = passed(sim.tr, m.d); sim.world = shown = sim.gates % 2; sim.done = m.done || 0;
-    sim.t = Math.max(0, (net.now() - m.at) / 1000); say(sim.t > 0 ? 'Race to the finish!' : `${sim.tr.name} track: ${sim.tr.cps} checkpoints to the finish`, 2.6); return;
+    sim.t = Math.max(0, (net.now() - m.at) / 1000); say(sim.t > 0 ? 'Race to the finish!' : intro(), 2.6); return;
   }
   if (!race) return;
   if (m.t === 'warp') { Object.assign(sim.p, { d: m.d, x: m.x, y: m.y, tx: m.x, ty: m.y, stun: 0, safe: 1.5 }); input.tx = m.x; input.ty = m.y; return; }
@@ -148,18 +149,22 @@ function showLobby() {
   $('l-code').textContent = net.code; const host = room.host === net.id, n = room.players.length;
   $('l-players').replaceChildren(...room.players.map((p) => { const li = person(p); if (p.id === room.host) li.append(el('span', 'sub', 'host')); else if (p.bot) li.append(el('span', 'sub', 'bot')); return li; }));
   for (const b of $('l-size').querySelectorAll('button')) { b.classList.toggle('on', b.dataset.size === room.size); b.disabled = !host; }
+  for (const b of $('l-mode').querySelectorAll('button')) { b.classList.toggle('on', b.dataset.mode === modeKey(room.mode)); b.disabled = !host; }
   $('l-host').hidden = !host; $('l-start').hidden = !host; $('l-start').disabled = n < 2; $('l-bots').textContent = room.players.filter((p) => p.bot).length; $('l-open').checked = room.open; $('less').disabled = !room.players.some((p) => p.bot); $('more').disabled = n >= 8;
-  $('l-wait').textContent = !host ? `Waiting for ${nameOf(room.host)} to start the ${trackOf(room.size).name.toLowerCase()} track` : n < 2 ? 'Invite a friend or add a bot' : `${n} of 8 seats filled`;
+  $('l-wait').textContent = !host ? `Waiting for ${nameOf(room.host)} to start the ${trackOf(room.size).name.toLowerCase()} track on ${modeOf(room.mode).name}` : n < 2 ? 'Invite a friend or add a bot' : `${n} of 8 seats filled`;
 }
 function results(list) {
   room.results = null; race = null; state('end'); input.hold = false; $('say').classList.remove('on'); sayQ = []; sayT = 0; clearOthers();
   const mine = list.find((p) => p.id === net.id) || list[0];
-  showEnd(list, mine, sim.near, sim.tr, sizeName(room.size)); endButtons();
+  showEnd(list, mine, sim.near, sim.tr, sizeName(room.size), modeKey(room.mode)); endButtons();
 }
 const sizeName = (sz) => sz || 'medium';
+// Easy keeps the best times saved before modes existed.
+const bestKey = (sz, md) => `spark-best-${sz}${md === 'easy' ? '' : '-' + md}`;
+const intro = () => `${modeOf(sim.mode).name} · ${sim.tr.name} track: ${sim.tr.cps} checkpoints to the finish`;
 // The end screen, the same for solo and online. list: [{ id, name, seat, place, time, left }]
-function showEnd(list, mine, near, tr, sz) {
-  const w = list[0], key = `spark-best-${sz}`, old = +localStorage.getItem(key) || 0, best = mine.time && (!old || mine.time < old) ? mine.time : old;
+function showEnd(list, mine, near, tr, sz, md) {
+  const w = list[0], key = bestKey(sz, md), old = +localStorage.getItem(key) || 0, best = mine.time && (!old || mine.time < old) ? mine.time : old;
   if (best) localStorage.setItem(key, best.toFixed(1));
   $('e-lead').textContent = mine.place === 1 && mine.time ? 'You won the race!' : mine.time ? 'You finished' : w.time ? `${w.id === net.id ? 'You' : w.name} won. You came` : 'Nobody reached the finish. You came';
   $('r-place').textContent = ordinal(mine.place); $('r-time').textContent = mine.time ? clockText(mine.time) : `${mine.left} m to go`;
@@ -180,7 +185,10 @@ const bots = (d) => net.say({ t: 'bots', n: room.players.filter((p) => p.bot).le
 $('l-open').onchange = (e) => net.say({ t: 'open', v: e.target.checked });
 for (const b of $('l-size').querySelectorAll('button')) b.onclick = () => net.say({ t: 'size', v: b.dataset.size });
 function pickSize(sz) { size = sz; localStorage.setItem('spark-size', sz); for (const b of $('t-size').querySelectorAll('button')) b.classList.toggle('on', b.dataset.size === sz); }
-for (const b of $('t-size').querySelectorAll('button')) b.onclick = () => pickSize(b.dataset.size); pickSize(size); $('l-start').onclick = () => { sound.start(); net.say({ t: 'start' }); };
+for (const b of $('t-size').querySelectorAll('button')) b.onclick = () => pickSize(b.dataset.size); pickSize(size);
+for (const b of $('l-mode').querySelectorAll('button')) b.onclick = () => net.say({ t: 'mode', v: b.dataset.mode });
+function pickMode(md) { mode = modeKey(md); localStorage.setItem('spark-mode', mode); for (const b of $('t-mode').querySelectorAll('button')) b.classList.toggle('on', b.dataset.mode === mode); }
+for (const b of $('t-mode').querySelectorAll('button')) b.onclick = () => pickMode(b.dataset.mode); pickMode(mode); $('l-start').onclick = () => { sound.start(); net.say({ t: 'start' }); };
 $('l-leave').onclick = $('home').onclick = $('quit').onclick = () => { sound.start(); goHome(); };
 
 // Everything an online race needs each moment, on top of the normal flying rules.
@@ -205,13 +213,13 @@ function count(n) { const c = $('count'); c.textContent = n; c.classList.remove(
 function start() {
   if (race || (room && state() === 'end')) { if (room.host === net.id && room.players.length > 1) net.say({ t: 'start' }); else { state('x'); showLobby(); } return; }
   sound.start(); body.classList.remove('online'); body.classList.add('solo-run'); $('note').textContent = ''; myName(); $('home').textContent = 'Main menu'; $('again').textContent = 'Race again';
-  state('play'); clearOthers(); newRun((Math.random() * 1e9) | 0, false, size, 3); for (const b of sim.bots) flyerFor(b.id, b).fresh = false; for (const k in told) delete told[k]; view.side = 1;
-  crane.uni.uTint.value.set(COLORS[0]); say(`${sim.tr.name} track: ${sim.tr.cps} checkpoints to the finish`, 2.6); say('Each checkpoint takes you to another world.', 2.6, false);
+  state('play'); clearOthers(); newRun((Math.random() * 1e9) | 0, false, size, 3, mode); for (const b of sim.bots) flyerFor(b.id, b).fresh = false; for (const k in told) delete told[k]; view.side = 1;
+  crane.uni.uTint.value.set(COLORS[0]); say(intro(), 2.6); say(mode === 'hard' ? 'Watch out for kites and lanterns!' : mode === 'medium' ? 'Obstacles come in bursts. Stay sharp!' : 'Each checkpoint takes you to another world.', 2.6, false);
 }
 function finish() {
   state('end'); input.hold = false; say('', 0); $('say').classList.remove('on');
   const list = sim.standings().map((r, i) => ({ id: r.id, name: r.name, seat: r.seat, place: i + 1, time: r.done ? Math.round(r.done * 10) / 10 : 0, left: r.done ? 0 : Math.max(0, Math.round(sim.tr.len - r.p.d)) }));
-  showEnd(list, list.find((r) => r.id === 0), sim.near, sim.tr, size); clearOthers();
+  showEnd(list, list.find((r) => r.id === 0), sim.near, sim.tr, size, mode); clearOthers();
   $('again').focus({ preventScroll: true });
 }
 $('go').onclick = $('again').onclick = start;

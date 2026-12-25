@@ -9,7 +9,7 @@ for (let i = 0; i < +n; i++) {
     const m = JSON.parse(e.data);
     if (m.t === 'you') { id = m.id; off = m.now - Date.now(); console.log(NAMES[i], 'joined'); }
     if (m.t === 'no') console.log(NAMES[i], 'refused', m.why);
-    if (m.t === 'go') { sim = new Sim(m.seed, true, m.size); Object.assign(sim.p, { d: m.d, x: m.x, y: m.y }); at = m.at; snap = null; }
+    if (m.t === 'go') { sim = new Sim(m.seed, true, m.size, 0, m.mode); Object.assign(sim.p, { d: m.d, x: m.x, y: m.y }); at = m.at; snap = null; }
     if (m.t === 's') snap = m; if (m.t === 'warp') Object.assign(sim.p, { d: m.d, x: m.x, y: m.y });
     if (m.t === 'ev' && m.k === 'bump' && m.to === id) slow(sim.p, 1, m.dir * 14);
     if (m.t === 'ev' && m.k === 'finish' && m.id === id) console.log(NAMES[i], 'finished', m.place, m.time);

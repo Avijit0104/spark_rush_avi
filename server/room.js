@@ -1,5 +1,5 @@
 // One room of friends. Knows nothing about Cloudflare or sockets: the shells (worker.js, dev.mjs) feed it messages and time.
-import { Course, TRACKS, trackOf, FIELD, BOT_NAMES, botPace, makeFlyer, fly, slow, draft, autopilot } from '../public/src/sim.js';
+import { Course, TRACKS, MODES, trackOf, FIELD, BOT_NAMES, botPace, makeFlyer, fly, slow, draft, autopilot } from '../public/src/sim.js';
 
 export const SEATS = 8;
 // After the first flyer finishes, the rest have this long before the race ends.
@@ -10,7 +10,7 @@ export const cleanName = (n) => String(n ?? '').replace(/[\p{C}<>]/gu, '').repla
 
 export class Room {
   constructor(code, now = Date.now) {
-    this.code = code; this.now = now; this.players = []; this.phase = 'lobby'; this.bots = 0; this.open = false; this.size = 'medium'; this.nextId = 1; this.host = 0; this.made = false; this.active = now(); this.results = null;
+    this.code = code; this.now = now; this.players = []; this.phase = 'lobby'; this.bots = 0; this.open = false; this.size = 'medium'; this.mode = 'easy'; this.nextId = 1; this.host = 0; this.made = false; this.active = now(); this.results = null;
   }
   get humans() { return this.players.filter((p) => !p.bot); }
   get empty() { return !this.humans.some((p) => p.sock); }
@@ -41,7 +41,7 @@ export class Room {
     this.lobby();
     if (this.phase === 'race') {
       if (!p.back) this.placeLate(p);
-      this.send(p, { t: 'go', seed: this.seed, size: this.size, at: this.startAt, d: p.f.d, x: p.f.x, y: p.f.y, done: p.done });
+      this.send(p, { t: 'go', seed: this.seed, size: this.size, mode: this.mode, at: this.startAt, d: p.f.d, x: p.f.x, y: p.f.y, done: p.done });
     }
     p.back = false;
     return p;
@@ -57,7 +57,7 @@ export class Room {
     }
   }
   lobby() {
-    this.all({ t: 'lobby', phase: this.phase, host: this.host, bots: this.bots, open: this.open, size: this.size, players: this.players.map((p) => ({ id: p.id, name: p.name, seat: p.seat, bot: p.bot, off: !p.bot && !p.sock })), results: this.phase === 'lobby' ? this.results : null });
+    this.all({ t: 'lobby', phase: this.phase, host: this.host, bots: this.bots, open: this.open, size: this.size, mode: this.mode, players: this.players.map((p) => ({ id: p.id, name: p.name, seat: p.seat, bot: p.bot, off: !p.bot && !p.sock })), results: this.phase === 'lobby' ? this.results : null });
   }
   leave(p, sock) {
     if (sock && p.sock !== sock) return; // an older tab of someone who already came back
@@ -79,7 +79,8 @@ export class Room {
     if (m.t === 'bye') return this.quit(p);
     if (m.t === 'bots' && host && lobby) { this.bots = Math.round(num(m.n, 0, SEATS - 1)); this.fitBots(); return this.lobby(); }
     if (m.t === 'open' && host && lobby) { this.open = !!m.v; return this.lobby(); }
-    if (m.t === 'size' && host && lobby && TRACKS[m.v]) { this.size = m.v; return this.lobby(); }
+    if (m.t === 'size' && host && lobby && Object.hasOwn(TRACKS, m.v)) { this.size = m.v; return this.lobby(); }
+    if (m.t === 'mode' && host && lobby && Object.hasOwn(MODES, m.v)) { this.mode = m.v; return this.lobby(); }
     if (m.t === 'start' && host && lobby) return this.start();
     if (this.phase !== 'race') return;
     if (m.t === 'st') return this.state(p, m);
@@ -93,12 +94,12 @@ export class Room {
 
   /* ---------------- the race ---------------- */
   start() {
-    this.seed = (Math.random() * 1e9) | 0; this.course = new Course(this.seed, this.size); this.tr = trackOf(this.size); this.finished = 0; this.firstDone = 0; this.results = null;
+    this.seed = (Math.random() * 1e9) | 0; this.course = new Course(this.seed, this.size, this.mode); this.tr = trackOf(this.size); this.finished = 0; this.firstDone = 0; this.results = null;
     this.startAt = this.now() + COUNTDOWN; this.t = 0; this.last = 0; this.phase = 'race';
     const n = this.players.length;
     [...this.players].sort((a, b) => a.seat - b.seat).forEach((p, i) => { p.f = makeFlyer(n > 1 ? -7.5 + 15 * i / (n - 1) : 0, 4 + (i % 2) * 1.6); p.done = 0; p.place = 0; p.time = 0; p.at = 0; p.met = {}; p.grace = 0; p.raw = null; p.fresh = 0; p.skip = 0; p.away = false; p.knock = 0; p.brain = { ph: p.seat * 2.1 + 1 }; });
     this.lobby();
-    for (const p of this.players) this.send(p, { t: 'go', seed: this.seed, size: this.size, at: this.startAt, d: 0, x: p.f.x, y: p.f.y, done: 0 });
+    for (const p of this.players) this.send(p, { t: 'go', seed: this.seed, size: this.size, mode: this.mode, at: this.startAt, d: 0, x: p.f.x, y: p.f.y, done: 0 });
   }
   placeLate(p) { const ds = this.players.filter((q) => q !== p).map((q) => q.f.d).sort((a, b) => a - b); p.f = makeFlyer((Math.random() - 0.5) * 10, 6); p.f.d = ds[ds.length >> 1] || 0; p.f.safe = 2; p.at = this.t; }
   state(p, m) {
@@ -145,7 +146,7 @@ export class Room {
     for (const p of this.players) this.refresh(p);
     for (const p of pilots) {
       p.in = autopilot({ p: p.f, t, visibleRows: (a, b) => this.course.visibleRows(a, b) }, p.brain);
-      p.mod = draft(p.f, this.players.filter((q) => q !== p).map((q) => q.f)).mod * (p.bot ? botPace(p.seat) : 0.95);
+      p.mod = draft(p.f, this.players.filter((q) => q !== p).map((q) => q.f)).mod * (p.bot ? botPace(p.seat, this.mode) : 0.95);
       // Give people room to fly.
       for (const q of this.humans) if (!q.away && Math.abs(q.f.d - p.f.d) < 9 && Math.hypot(q.f.x - p.f.x, q.f.y - p.f.y) < 4) p.in.tx = q.f.x + (q.f.x > 0 ? -5 : 5);
     }
